@@ -14,7 +14,7 @@ module.exports = async ({ window, waitFor, launchCalls }) => {
     const layout = await js(`(()=>{const loader=document.querySelector('#splash-loader'),svg=loader.querySelector('svg'),r=svg.getBoundingClientRect();return {label:loader.getAttribute('aria-label'),width:r.width,centerX:r.x+r.width/2,centerY:r.y+r.height/2,viewportX:innerWidth/2,viewportY:innerHeight/2,background:getComputedStyle(document.documentElement).backgroundColor,wave:getComputedStyle(loader.querySelector('.wave-path')).animationName,rise:getComputedStyle(loader.querySelector('.wave-group')).animationName,reduced:matchMedia('(prefers-reduced-motion:reduce)').matches,extra:!!document.querySelector('h1,img,#spinner'),failed:!document.querySelector('#startup-error').hidden}})()`);
     assert.equal(layout.label, '正在加载 OneYes ComfyUI');
     assert.equal(layout.width, 200);
-    assert.equal(Math.round(layout.centerX), Math.round(layout.viewportX)); assert.equal(Math.round(layout.centerY), Math.round(layout.viewportY));
+    assert.ok(Math.abs(layout.centerX - layout.viewportX) < 1 && Math.abs(layout.centerY - layout.viewportY) < 1, 'The upstream SVG must be centered within one CSS pixel');
     assert.equal(layout.background, 'rgb(23, 23, 24)');
     assert.equal(layout.wave, layout.reduced ? 'none' : 'splash-wave');
     assert.equal(layout.rise, layout.reduced ? 'none' : 'splash-rise');

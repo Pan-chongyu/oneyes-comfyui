@@ -1,4 +1,4 @@
-OneYes ComfyUI v0.1.29，基于 ComfyUI 0.46.0。
+OneYes ComfyUI v0.1.30，基于 ComfyUI 0.46.0。
 
 - 桌面开屏直接使用原版 ComfyUI 的波浪填充动画，与画布加载界面保持一致。
 - 保留启动失败时的重试和日志入口，支持系统“减少动态效果”设置，继续提供签名分块增量 OTA。
