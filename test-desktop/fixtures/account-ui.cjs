@@ -50,7 +50,8 @@ session.fromPartition = (...args) => {
     return isolated;
 };
 const runtime = require('../../desktop/runtime.cjs'), createRuntime = runtime.createRuntime;
-let engine, stopCalls = 0;
+const bootReady = Promise.withResolvers();
+let engine, stopCalls = 0, launchCalls = 0, splashChecked = false;
 runtime.createRuntime = options => {
     engine = createRuntime({ ...options, changed: state => {
         options.changed(state);
@@ -58,6 +59,8 @@ runtime.createRuntime = options => {
     } });
     const stop = engine.stop;
     engine.stop = () => { stopCalls++; return stop(); };
+    const launch = engine.launch;
+    engine.launch = async () => { launchCalls++; await bootReady.promise; return launch(); };
     return engine;
 };
 const service = require('../../desktop/account.cjs'), createAccount = service.createAccount;
@@ -125,6 +128,14 @@ app.on('browser-window-created', (_event, window) => {
     window.webContents.on('render-process-gone', (_event, details) => { console.error('Renderer stopped:', details.reason); app.quit(); });
     window.webContents.on('console-message', event => { if (event.level === 'error') { rendererErrors.push(event.message); console.error('Renderer:', event.message, event.sourceId, event.lineNumber); } });
     window.webContents.on('did-finish-load', async () => {
+        if (window.webContents.getURL().startsWith('file:') && window.webContents.getURL().endsWith('/oneyes-boot.html')) {
+            try {
+                await require('./splash.cjs')({ window, waitFor, launchCalls: () => launchCalls });
+                splashChecked = true;
+                bootReady.resolve();
+            } catch (error) { console.error(error); window.destroy(); app.quit(); }
+            return;
+        }
         if (!window.webContents.getURL().startsWith('http://127.0.0.1:') || window.accountTestStarted) return;
         window.accountTestStarted = true;
         const js = async code => {
@@ -132,6 +143,7 @@ app.on('browser-window-created', (_event, window) => {
             catch (error) { throw new Error('UI step failed: ' + code, { cause: error }); }
         };
         try {
+            assert.equal(splashChecked, true, 'The original splash must render before loading the real engine');
             await waitFor(window, `Boolean(document.querySelector('#graph-canvas') && window.comfyAPI?.app?.app?.graph)`);
             await waitFor(window, `window.comfyAPI.app.app.ui.settings.getSettingValue('Comfy.Locale')==='zh' && document.documentElement.lang==='zh-CN' && window.comfyAPI.app.app.ui.settings.getSettingValue('OneYes.ChineseUIInitialized')===true`);
             await waitFor(window, `Boolean(LiteGraph.registered_node_types.LoadImage && LiteGraph.registered_node_types.OneYesRecoverImage)`);

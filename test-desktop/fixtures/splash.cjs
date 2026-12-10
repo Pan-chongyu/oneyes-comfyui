@@ -1,0 +1,34 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+module.exports = async ({ window, waitFor, launchCalls }) => {
+    const js = code => window.webContents.executeJavaScript(code);
+    await js('window.oneYesDesktop.state()');
+    await waitFor(window, `Boolean(document.querySelector('#splash-loader .wave-path'))`);
+    const source = await fs.readFile(path.resolve('desktop/frontend/index.html'), 'utf8');
+    const boot = await fs.readFile(path.resolve('desktop/frontend/oneyes-boot.html'), 'utf8');
+    const animation = await fs.readFile(path.resolve('desktop/frontend/oneyes-splash.css'), 'utf8');
+    assert.equal(boot.match(/<svg[\s\S]*?<\/svg>/)?.[0], source.match(/<div id="splash-loader"[^>]*>(<svg[\s\S]*?<\/svg>)/)?.[1]);
+    assert.ok(source.includes('<style>' + animation + '</style>'), 'Boot animation styles must come directly from the shipped original frontend');
+    const layout = await js(`(()=>{const loader=document.querySelector('#splash-loader'),svg=loader.querySelector('svg'),r=svg.getBoundingClientRect();return {label:loader.getAttribute('aria-label'),width:r.width,centerX:r.x+r.width/2,centerY:r.y+r.height/2,viewportX:innerWidth/2,viewportY:innerHeight/2,background:getComputedStyle(document.documentElement).backgroundColor,wave:getComputedStyle(loader.querySelector('.wave-path')).animationName,rise:getComputedStyle(loader.querySelector('.wave-group')).animationName,reduced:matchMedia('(prefers-reduced-motion:reduce)').matches,extra:!!document.querySelector('h1,img,#spinner'),failed:!document.querySelector('#startup-error').hidden}})()`);
+    assert.equal(layout.label, '正在加载 OneYes ComfyUI');
+    assert.equal(layout.width, 200);
+    assert.equal(Math.round(layout.centerX), Math.round(layout.viewportX)); assert.equal(Math.round(layout.centerY), Math.round(layout.viewportY));
+    assert.equal(layout.background, 'rgb(23, 23, 24)');
+    assert.equal(layout.wave, layout.reduced ? 'none' : 'splash-wave');
+    assert.equal(layout.rise, layout.reduced ? 'none' : 'splash-rise');
+    assert.equal(layout.extra, false); assert.equal(layout.failed, false);
+    if (process.env.COMFY_UI_SCREENSHOT) await fs.writeFile(process.env.COMFY_UI_SCREENSHOT.replace(/\.png$/, '-splash.png'), (await window.webContents.capturePage()).toPNG());
+    window.webContents.send('oneyes:state', { runtime: { status: 'error', message: '启动验证：运行环境暂不可用' } });
+    await waitFor(window, `!document.querySelector('#startup-error').hidden && document.querySelector('#splash-loader').hidden`);
+    assert.equal(await js(`document.querySelector('#status').textContent`), '启动验证：运行环境暂不可用');
+    assert.equal(await js(`getComputedStyle(document.querySelector('#retry')).display==='none'`), false);
+    const attempts = launchCalls();
+    await js(`document.querySelector('#retry').click()`);
+    await waitFor(window, `window.oneYesDesktop.state().then(()=>true)`);
+    assert.equal(launchCalls(), attempts + 1, 'Retry must reach the real desktop launch handler');
+    window.webContents.send('oneyes:state', { runtime: { status: 'starting' } });
+    await waitFor(window, `document.querySelector('#startup-error').hidden && !document.querySelector('#splash-loader').hidden`);
+    console.log('Original ComfyUI splash: exact SVG/styles, centered waves, startup failure and native retry passed.');
+};

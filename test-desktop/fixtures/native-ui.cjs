@@ -44,6 +44,8 @@ module.exports = async ({ window, directory, js, waitFor }) => {
         await js(`window.nativePrompt=window.nativeDialogs.prompt({title:'工作流名称',message:'请输入名称',defaultValue:'原工作流'});window.queuedConfirmation=window.nativeDialogs.confirm({title:'后续操作',message:'排队确认'});void 0`);
         await waitFor(window, `Boolean([...document.querySelectorAll('[role="dialog"]')].find(panel=>panel.textContent.includes('工作流名称')))`);
         assert.equal(dialogs.length, count, 'Confirmation must respect the original prompt queue');
+        window.focus(); window.webContents.focus();
+        await waitFor(window, `document.hasFocus() && [...document.querySelectorAll('[role="dialog"]')].some(panel=>panel.textContent.includes('工作流名称') && panel.contains(document.activeElement))`);
         window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
         window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
         assert.equal(await js(`window.nativePrompt`), null);
