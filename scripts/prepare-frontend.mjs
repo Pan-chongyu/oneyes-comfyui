@@ -45,13 +45,15 @@ await writeFile(path.join(assets, workflows), `import {d as oneYesTranslate} fro
 const htmlFile = path.join(destination, 'index.html');
 const html = await readFile(htmlFile, 'utf8');
 assert.ok(html.includes('<html lang="en">') && html.includes('aria-label="Loading ComfyUI"'), 'Review the frontend startup translation before upgrading');
-await writeFile(htmlFile, html.replace('<html lang="en">', '<html lang="zh-CN">').replace('aria-label="Loading ComfyUI"', 'aria-label="正在加载 OneYes ComfyUI"').replace('<title>ComfyUI</title>', '<title>OneYes ComfyUI</title>'));
+const chrome = '<link rel="stylesheet" href="oneyes-window.css"><script type="module" src="oneyes-window.js"></script>';
+for (const extension of ['js', 'css']) await cp(path.join(root, 'desktop/frontend-src/window-chrome.' + extension), path.join(destination, 'oneyes-window.' + extension));
+await writeFile(htmlFile, html.replace('<html lang="en">', '<html lang="zh-CN">').replace('aria-label="Loading ComfyUI"', 'aria-label="正在加载 OneYes ComfyUI"').replace('<title>ComfyUI</title>', '<title>OneYes ComfyUI</title>').replace('</head>', chrome + '</head>'));
 const splash = html.match(/<div id="splash-loader"[\s\S]*?<\/svg><\/div>/)?.[0];
 const splashStyles = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map(match => match[1]).filter(css => css.startsWith('#splash-loader'));
 assert.ok(splash && splashStyles.length === 1, 'Review the upstream splash animation before upgrading the frontend');
 const boot = await readFile(path.join(root, 'desktop/boot.html'), 'utf8');
 assert.equal(boot.split('<!-- COMFY_SPLASH -->').length, 2);
-await writeFile(path.join(destination, 'oneyes-boot.html'), boot.replace('<!-- COMFY_SPLASH -->', splash.replace('aria-label="Loading ComfyUI"', 'aria-label="正在加载 OneYes ComfyUI"')));
+await writeFile(path.join(destination, 'oneyes-boot.html'), boot.replace('<!-- COMFY_SPLASH -->', splash.replace('aria-label="Loading ComfyUI"', 'aria-label="正在加载 OneYes ComfyUI"')).replace('</head>', chrome + '</head>'));
 await writeFile(path.join(destination, 'oneyes-splash.css'), splashStyles[0]);
 for (const extension of ['js', 'css']) await cp(path.join(root, 'desktop/boot.' + extension), path.join(destination, 'oneyes-boot.' + extension));
 const vueSource = await readFile(path.join(assets, vue), 'utf8'), dialogSource = await readFile(path.join(assets, dialog), 'utf8');

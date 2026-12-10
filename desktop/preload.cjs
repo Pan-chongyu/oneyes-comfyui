@@ -5,6 +5,8 @@ ipcRenderer.on('oneyes:open-settings', (_event, section) => {
     else pendingSection = section;
 });
 contextBridge.exposeInMainWorld('oneYesDesktop', {
+    platform: process.platform,
+    setWindowTheme: colors => ipcRenderer.invoke('oneyes:window-theme', colors),
     state: () => ipcRenderer.invoke('oneyes:state'),
     saveKeys: changes => ipcRenderer.invoke('oneyes:save-keys', changes),
     account: (operation, args) => ipcRenderer.invoke('oneyes:account', operation, args),

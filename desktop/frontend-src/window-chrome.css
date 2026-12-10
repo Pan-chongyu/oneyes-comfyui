@@ -1,0 +1,9 @@
+:root[data-oneyes-window]{--workflow-tabs-height:40px;--oneyes-window-left:env(titlebar-area-x,0px);--oneyes-window-right:calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw));background:var(--bg-color,#171718);color:var(--fg-color,#fff)}
+:root[data-oneyes-window=darwin]{--oneyes-window-left:max(96px,env(titlebar-area-x,0px))}
+:root[data-oneyes-fullscreen=true]{--oneyes-window-left:0px;--oneyes-window-right:0px}
+[data-oneyes-window] .workflow-tabs-container:has(>.workflow-tabs-container){box-sizing:border-box;height:40px;min-height:40px;padding-left:calc(var(--oneyes-window-left) + 4px);padding-right:calc(var(--oneyes-window-right) + 4px);background:var(--bg-color);box-shadow:none;app-region:drag;user-select:none}
+[data-oneyes-window] .workflow-tabs-container>.workflow-tabs-container{min-width:0;background:transparent;app-region:drag}
+[data-oneyes-window] .workflow-tabs-container :is(.no-drag,button,a,input,select,textarea,[role=tab],[role=menu],[role=dialog],[contenteditable=true],[data-testid=integrated-tab-bar-actions]){app-region:no-drag}
+.oneyes-window-drag{position:fixed;top:0;left:var(--oneyes-window-left);width:calc(100vw - var(--oneyes-window-left) - var(--oneyes-window-right));height:40px;app-region:drag;user-select:none}
+[data-oneyes-window]:has(.workflow-tabs-container>.workflow-tabs-container) .oneyes-window-drag{display:none}
+[data-oneyes-window]:not(:has(.workflow-tabs-container>.workflow-tabs-container)) #vue-app{top:40px;height:calc(100% - 40px)}

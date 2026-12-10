@@ -153,6 +153,7 @@ app.on('browser-window-created', (_event, window) => {
             assert.doesNotMatch(await js(`document.body.textContent`), /Unsaved Workflow|Untitled|g\.untitled/);
             assert.deepEqual(Menu.getApplicationMenu().items.slice(1).map(item => item.label), ['编辑', '视图', '窗口']);
             assert.equal(Menu.getApplicationMenu().items[1].submenu.items.find(item => item.role === 'copy').label, '复制');
+            await require('./window-chrome.cjs')({ window, js, waitFor });
             await require('./native-ui.cjs')({ window, directory, js, waitFor });
             await require('./update-download.cjs')(directory);
             assert.equal(BrowserWindow.getAllWindows().length, 1, 'Startup must open only the canvas window');
@@ -424,6 +425,7 @@ app.on('browser-window-created', (_event, window) => {
             assert.match(await untrusted.webContents.executeJavaScript(`window.oneYesDesktop.account('reuse').then(()=>'',error=>error.message)`), /请求来源无效/);
             assert.match(await untrusted.webContents.executeJavaScript(`window.oneYesDesktop.copyText('untrusted').then(()=>'',error=>error.message)`), /请求来源无效/);
             assert.match(await untrusted.webContents.executeJavaScript(`window.oneYesDesktop.confirm({}).then(()=>'',error=>error.message)`), /请求来源无效/);
+            assert.match(await untrusted.webContents.executeJavaScript(`window.oneYesDesktop.setWindowTheme({color:'#ffffff',symbolColor:'#000000'}).then(()=>'',error=>error.message)`), /请求来源无效/);
             untrusted.destroy();
             assert.deepEqual(rendererErrors, [], 'Native OneYes integration must load without renderer errors');
             console.log('Native ComfyUI: standalone GPT workflow, direct login + 2FA, isolated website login, encrypted keys, optional desktop reuse, identity change, native settings and IPC authorization passed.');

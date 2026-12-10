@@ -32,7 +32,7 @@ assert.equal(frontend.oneYesAccountButton, true);
 assert.match(await readFile(path.join(resources, 'frontend/assets', frontend.authModule), 'utf8'), /openSettings\('account'\)/);
 await access(path.join(resources, 'frontend/oneyes-account-button.js'));
 await access(path.join(resources, 'frontend/oneyes-native-dialogs.js'));
-for (const file of ['oneyes-boot.html', 'oneyes-boot.js', 'oneyes-boot.css', 'oneyes-splash.css']) await access(path.join(resources, 'frontend', file));
+for (const file of ['oneyes-boot.html', 'oneyes-boot.js', 'oneyes-boot.css', 'oneyes-splash.css', 'oneyes-window.js', 'oneyes-window.css']) await access(path.join(resources, 'frontend', file));
 const index = await readFile(path.join(resources, 'frontend/index.html'), 'utf8'), boot = await readFile(path.join(resources, 'frontend/oneyes-boot.html'), 'utf8');
 assert.equal(boot.match(/<svg[\s\S]*?<\/svg>/)?.[0], index.match(/<div id="splash-loader"[^>]*>(<svg[\s\S]*?<\/svg>)/)?.[1], 'Desktop startup must use the upstream ComfyUI animation');
 assert.match(await readFile(path.join(resources, 'frontend/assets', frontend.userPanel), 'utf8'), /mountAccountPanel/);

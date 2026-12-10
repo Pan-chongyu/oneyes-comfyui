@@ -17,7 +17,7 @@ else {
     let viewer, nativeUI, tray, runtime, vault, account, updater, pendingSection, canvasLoading, shutdown, quitting = false, stopped = false;
     const bootURL = pathToFileURL(path.join(app.isPackaged ? process.resourcesPath : __dirname, 'frontend/oneyes-boot.html')).href;
     const send = () => { if (viewer && !viewer.isDestroyed()) viewer.webContents.send('oneyes:state', state()); };
-    const state = () => ({ runtime: runtime.state(), update: updater.state(), account: account.state(), version: app.getVersion(), platform: process.platform, arch: process.arch });
+    const state = () => ({ runtime: runtime.state(), update: updater.state(), account: account.state(), version: app.getVersion(), platform: process.platform, arch: process.arch, fullScreen: Boolean(viewer?.isFullScreen()) });
     function canvasURL(url) {
         try { const value = new URL(url); return value.origin === runtime.state().url && value.pathname === '/'; } catch { return false; }
     }
@@ -35,8 +35,10 @@ else {
     function showWindow() {
         if (quitting) return;
         if (!viewer || viewer.isDestroyed()) {
-            viewer = new BrowserWindow({ width: 1440, height: 960, minWidth: 740, minHeight: 620, backgroundColor: '#171718', title: 'OneYes ComfyUI', icon: path.join(__dirname, 'resources/icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+            viewer = new BrowserWindow({ width: 1440, height: 960, minWidth: 740, minHeight: 620, backgroundColor: '#171718', title: 'OneYes ComfyUI', titleBarStyle: 'hidden', titleBarOverlay: { color: '#171718', symbolColor: '#ffffff', height: 40 }, ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 12, y: 13 } } : {}), autoHideMenuBar: true, icon: path.join(__dirname, 'resources/icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
             nativeUI = attachNativeUI(viewer, () => canvasURL(viewer.webContents.getURL()));
+            viewer.on('enter-full-screen', send);
+            viewer.on('leave-full-screen', send);
             viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
             viewer.webContents.on('will-navigate', (event, url) => { if (url !== bootURL && !canvasURL(url)) event.preventDefault(); });
             viewer.webContents.on('did-finish-load', () => { if (canvasURL(viewer.webContents.getURL())) openPendingSettings(); });
@@ -118,6 +120,10 @@ else {
             finally { send(); }
         }, true);
         handle('launch', launch);
+        handle('window-theme', colors => {
+            if (!colors || !['color', 'symbolColor'].every(name => /^#[0-9a-f]{6}$/i.test(colors[name]))) throw new Error('窗口颜色无效');
+            if (process.platform !== 'darwin') viewer.setTitleBarOverlay({ color: colors.color, symbolColor: colors.symbolColor });
+        });
         handle('keys', () => shell.openExternal('https://oneyes.ai/keys'), true);
         handle('account-page', page => {
             if (!['register', 'forgot-password'].includes(page)) throw new Error('账户页面无效');
