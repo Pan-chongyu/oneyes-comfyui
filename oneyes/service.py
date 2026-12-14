@@ -28,6 +28,22 @@ class OneYesError(RuntimeError):
         self.status = status
 
 
+def model_kind(model):
+    # Match the model ID only, not pricing or reference-media notes in a display suffix.
+    name = model.partition("[")[0].strip().lower()
+    if name.startswith("jev-"):
+        return "decision"
+    if name.startswith(("doubao-seedance-", "seedance-", "sd-2.5-", "grok-imagine-video", "minimax-h3", "wan3.0-video", "kling-", "gemini-omni-", "happywan", "magi-2", "video-upscale")):
+        return "video"
+    if name.startswith(("gpt-image", "grok-imagine-image", "nano-banana", "qwen-image")) or name.startswith("gemini-") and ("image" in name or "nano-banana" in name):
+        return "image"
+    if any(term in name for term in ("tts", "stt", "voice", "transcribe", "realtime", "audio", "embedding")):
+        return "other"
+    if name.startswith(("gpt-", "chatgpt-", "o1", "o3", "o4", "deepseek-", "claude-", "grok-4", "grok-composer-", "qwen-", "glm-", "kimi-")):
+        return "chat"
+    return None
+
+
 def safe_error(status):
     return {401: "API Key 无效，请检查 OneYes 设置", 403: "Key 没有访问此模型的权限，请检查 Key 分组", 402: "余额不足，请前往 OneYes 充值", 429: "请求过多，请稍后再试", 404: "当前接口或模型不可用，请刷新模型列表或检查分组"}.get(status, f"OneYes 请求失败（HTTP {status}），请在官网检查原任务")
 
@@ -109,15 +125,33 @@ class OneYesClient:
 
     async def models(self, profile):
         key = self.vault.key(profile)
+        fingerprint = hashlib.sha256(key.encode()).hexdigest()
         for index, origin in enumerate(ORIGINS):
             try:
                 value, _ = await self.request(origin, "/models", key)
-                models = [item["id"] for item in value.get("data", []) if isinstance(item, dict) and isinstance(item.get("id"), str)]
-                result = {"models": sorted(set(models)), "origin": origin}
-                self.catalog[hashlib.sha256(key.encode()).hexdigest()] = result
+                entries = value.get("data") if isinstance(value, dict) else None
+                if not isinstance(entries, list):
+                    raise OneYesError("模型列表格式异常，请检查 OneYes 连接后刷新")
+                models = sorted({item["id"] for item in entries if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()})
+                if entries and not models:
+                    raise OneYesError("没有读到有效的模型 ID，请刷新列表")
+                if self.vault.key(profile) != key:
+                    raise OneYesError("读取期间 Key 已变更，请刷新列表", 409)
+                result = {"models": models, "origin": origin}
+                previous = self.catalog.get(fingerprint)
+                self.catalog[fingerprint] = result
+                if previous and previous["models"] == models:
+                    return result
+                # Keep dynamic combo values valid on restart. This file never authorizes a request.
+                try:
+                    write_json(self.directory / "model-lists" / f"{fingerprint}.json", models)
+                except OSError:
+                    pass
                 return result
             except (aiohttp.ClientError, TimeoutError, OneYesError) as error:
-                if index or isinstance(error, OneYesError) and error.status in (401, 402, 403):
+                if isinstance(error, OneYesError) and error.status in (401, 403):
+                    self.catalog.pop(fingerprint, None)
+                if index or isinstance(error, OneYesError) and error.status in (401, 402, 403, 409):
                     raise
 
     def cached_models(self, profile):
@@ -125,22 +159,34 @@ class OneYesClient:
             key = self.vault.key(profile)
         except ValueError:
             return []
-        return self.catalog.get(hashlib.sha256(key.encode()).hexdigest(), {}).get("models", [])
+        fingerprint = hashlib.sha256(key.encode()).hexdigest()
+        if fingerprint in self.catalog:
+            return self.catalog[fingerprint]["models"]
+        try:
+            models = json.loads((self.directory / "model-lists" / f"{fingerprint}.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            return []
+        return models if isinstance(models, list) and all(isinstance(item, str) for item in models) else []
 
-    async def connection(self, profile):
-        key = self.vault.key(profile)
-        return self.catalog.get(hashlib.sha256(key.encode()).hexdigest()) or await self.models(profile)
+    async def connection(self, profile, model=None, *, key=None):
+        key = key or self.vault.key(profile)
+        connection = self.catalog.get(hashlib.sha256(key.encode()).hexdigest())
+        if connection is None or model is not None and model not in connection["models"]:
+            connection = await self.models(profile)
+        if key != self.vault.key(profile):
+            raise OneYesError("Key 已变更，请确认分组后重新运行，未提交生成")
+        if model is not None and model not in connection["models"]:
+            raise OneYesError("当前 Key 无此模型权限，请点击“选择 OneYes 模型”或更换对应分组的 Key，未提交生成")
+        return connection
 
     async def generate(self, profile, path, payload, gemini=False, model=None):
-        connection = await self.connection(profile)
-        selected = model or payload.get("model")
-        if selected and selected not in connection["models"]:
-            raise OneYesError("当前 Key 无此模型权限，请在节点中选择 OneYes 可用模型，或更换对应平台的 Key")
+        key = self.vault.key(profile)
+        connection = await self.connection(profile, model or payload.get("model"), key=key)
         origin = connection["origin"]
         if gemini:
             origin = origin.removesuffix("/v1") + "/v1beta"
         try:
-            value, _ = await self.request(origin, path, self.vault.key(profile), payload)
+            value, _ = await self.request(origin, path, key, payload)
             return value
         except (aiohttp.ClientError, TimeoutError):
             raise OneYesError("连接中断，请在官网核对原请求；不会自动重复提交") from None
@@ -159,23 +205,37 @@ class OneYesClient:
                         file.write(chunk)
                 temporary.replace(target)
 
-    async def video(self, payload, check_interrupt=lambda: None, *, endpoint="/videos/generations"):
+    async def video(self, payload, check_interrupt=lambda: None, *, endpoint="/videos/generations", frames=None, local_seed=None):
         if endpoint not in ("/videos/generations", "/videos"):
             raise OneYesError("视频请求接口无效")
         key = self.vault.key("video")
         kind = "video\0" if endpoint == "/videos/generations" else "video-bridge\0"
-        job_id = hashlib.sha256((kind + hashlib.sha256(key.encode()).hexdigest() + json.dumps(payload, sort_keys=True, separators=(",", ":"))).encode()).hexdigest()
+        digest = hashlib.sha256((kind + hashlib.sha256(key.encode()).hexdigest() + json.dumps(payload, sort_keys=True, separators=(",", ":"))).encode())
+        if local_seed is not None:
+            digest.update(f"\0local_seed={local_seed}".encode())
+        for name, raw in sorted((frames or {}).items()):
+            if endpoint != "/videos" or name not in ("first_frame", "last_frame"):
+                raise OneYesError("请检查首尾帧参数，未提交生成")
+            digest.update(name.encode() + hashlib.sha256(raw).digest())
+        job_id = digest.hexdigest()
         async with self.locks.setdefault(job_id, asyncio.Lock()):
             path = self.record_path(job_id)
             if path.exists():
                 record = self.read_record(job_id)
             else:
-                origin = (await self.connection("video"))["origin"]
+                origin = (await self.connection("video", payload["model"], key=key))["origin"]
                 check_interrupt()
+                form = None
+                if frames:
+                    form = aiohttp.FormData()
+                    for name, value in payload.items():
+                        form.add_field(name, value if isinstance(value, str) else json.dumps(value))
+                    for name, raw in frames.items():
+                        form.add_field(name, raw, filename=f"{name}.png", content_type="image/png")
                 record = {"id": job_id, "origin": origin, "kind": "video", "profile": "video", "key_hash": hashlib.sha256(key.encode()).hexdigest(), "status": "submitting", "created": datetime.now(timezone.utc).isoformat(), "model": payload["model"]}
                 write_json(path, record)
                 try:
-                    reply, delay = await self.request(origin, endpoint, key, payload)
+                    reply, delay = await self.request(origin, endpoint, key, None if frames else payload, multipart=form)
                     reply = video_response(reply)
                     remote_id = (reply.get("id") if endpoint == "/videos" else None) or reply.get("request_id") or reply.get("task_id") or reply.get("id")
                     if not isinstance(remote_id, str) or not remote_id:
@@ -297,7 +357,9 @@ class OneYesClient:
             path = self.record_path(job_id)
             if path.exists():
                 return await self.recover(job_id, check_interrupt)
-            origin = (await self.connection("image"))["origin"]
+            if model_kind(model) not in (None, "image"):
+                raise OneYesError("此模型不适用于图片生成，请点击“选择 OneYes 模型”，未提交生成")
+            origin = (await self.connection("image", model, key=key))["origin"]
             check_interrupt()
             record = {"id": job_id, "origin": origin, "profile": "image", "key_hash": hashlib.sha256(key.encode()).hexdigest(), "status": "submitting", "created": datetime.now(timezone.utc).isoformat(), "model": model}
             write_json(path, record)
@@ -403,15 +465,13 @@ class OneYesClient:
         return results
 
     async def text(self, model, prompt, system, temperature):
-        origin = (await self.models("text"))["origin"]
+        if model_kind(model) not in (None, "chat"):
+            raise OneYesError("此模型不适用于文字生成，请点击“选择 OneYes 模型”，未提交生成")
         messages = []
         if system.strip():
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        try:
-            value, _ = await self.request(origin, "/chat/completions", self.vault.key("text"), {"model": model, "messages": messages, "temperature": temperature, "stream": False})
-        except (aiohttp.ClientError, TimeoutError):
-            raise OneYesError("连接中断，请在官网核对原请求；不会自动重复提交") from None
+        value = await self.generate("text", "/chat/completions", {"model": model, "messages": messages, "temperature": temperature, "stream": False})
         choices = value.get("choices", [])
         if not choices or not isinstance(choices[0].get("message", {}).get("content"), str):
             raise OneYesError("此模型没有返回文字，请核对模型支持的文本接口")

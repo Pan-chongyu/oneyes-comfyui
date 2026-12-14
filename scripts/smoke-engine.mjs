@@ -30,7 +30,10 @@ Image.new('RGB', (17, 23), 'blue').save(buffer, 'PNG')
 encoded = base64.b64encode(buffer.getvalue()).decode()
 async def request(origin, path, key, payload=None, multipart=None):
     assert key == 'test-only-do-not-call'
-    if path == '/models': return {'data': [{'id': value} for value in ['test-image', 'test-text', 'gpt-image-2', 'gpt-6.1-sol', 'claude-opus-4-6']]}, 1
+    if path == '/models': return {'data': [{'id': value} for value in ['test-image', 'test-text', 'gpt-image-2', 'gpt-6.1-sol', 'claude-opus-4-6', 'gemini-nano-banana-2.1', 'jev-latest', 'wan3.0-video', 'grok-tts']]}, 1
+    if path == '/systemone':
+        assert payload == {'model':'jev-latest', 'state':'方案', 'questions':{'decision':{'type':'noul', 'instructions':'可交付吗'}}}
+        return {'model':'jev-1.14.0', 'answers':{'decision':{'type':'noul','noul':0.8}}}, 1
     if path == '/chat/completions': return {'choices': [{'message': {'content': 'OneYes local test'}}]}, 1
     if path == '/responses': return {'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'Native OpenAI workflow'}]}]}, 1
     if path == '/messages': return {'content': [{'type': 'text', 'text': 'Native Claude workflow'}]}, 1
@@ -66,12 +69,19 @@ try {
     assert.match(await fetch(origin + '/oneyes-native.js').then(r => r.text()), /useSettingsDialog/);
     assert.equal((await fetch(origin + '/extensions/oneyes/account-panel.html')).status, 200);
     const nodes = await fetch(origin + '/object_info').then(r => r.json());
-    for (const name of ['OneYesImage', 'OneYesImageEdit', 'OneYesRecoverImage', 'OneYesText', 'KSampler', 'SaveImage', 'LoadImage', 'ByteDanceFirstLastFrameNode', 'ElevenLabsVoiceSelector', 'ElevenLabsTextToSpeech', 'ElevenLabsInstantVoiceClone']) assert.ok(nodes[name], `Missing actual ComfyUI node ${name}`);
+    for (const name of ['OneYesImage', 'OneYesImageEdit', 'OneYesRecoverImage', 'OneYesText', 'OneYesDecision', 'KSampler', 'SaveImage', 'LoadImage', 'ByteDanceFirstLastFrameNode', 'ElevenLabsVoiceSelector', 'ElevenLabsTextToSpeech', 'ElevenLabsInstantVoiceClone']) assert.ok(nodes[name], `Missing actual ComfyUI node ${name}`);
     const denied = await fetch(origin + '/oneyes/settings'); assert.equal(denied.status, 403);
     const headers = { 'X-OneYes-Session': runtime.token() };
     const status = await fetch(origin + '/oneyes/settings', { headers }).then(r => r.json()); assert.equal(status.configured.default, false);
     const saved = await fetch(origin + '/oneyes/settings', { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ default: 'test-only-do-not-call' }) }); assert.equal(saved.status, 200);
     const tasks = await fetch(origin + '/oneyes/tasks', { headers }).then(r => r.json()); assert.deepEqual(tasks.tasks, []);
+    const picker = async (profile, node) => (await fetch(origin + '/oneyes/models/' + profile + '?node=' + node, { headers }).then(r => r.json())).models;
+    assert.deepEqual(await picker('image', 'OneYesImage'), ['gpt-image-2']);
+    assert.deepEqual(await picker('text', 'OneYesText'), ['claude-opus-4-6', 'gpt-6.1-sol']);
+    assert.deepEqual(await picker('jev', 'OneYesDecision'), ['jev-latest']);
+    assert.deepEqual(await picker('gemini', 'GeminiNodeV2'), []);
+    assert.deepEqual(await picker('gemini', 'GeminiNanoBanana2V2'), ['gemini-nano-banana-2.1']);
+    assert.equal((await fetch(origin + '/oneyes/models/text?node=OneYesImage', { headers })).status, 400);
     const graph = { prompt: { 1: { class_type: 'StringConcatenate', inputs: { string_a: 'OneYes ', string_b: 'ComfyUI', delimiter: '' } }, 2: { class_type: 'PreviewAny', inputs: { source: ['1', 0] } } } };
     const submitted = await fetch(origin + '/prompt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(graph) }).then(r => r.json());
     assert.ok(submitted.prompt_id, JSON.stringify(submitted));
@@ -97,16 +107,21 @@ try {
     await execute({ 1: { class_type: 'OpenAIGPTImage1', inputs: { model: 'gpt-image-2', prompt: 'native original node', seed: 35, quality: 'high', background: 'transparent', n: 1, size: '1024x1024' } }, 2: { class_type: 'SaveImage', inputs: { images: ['1', 0], filename_prefix: 'native-original-image' } } });
     await execute({ 1: { class_type: 'OpenAIChatNode', inputs: { model: 'gpt-6.1-sol', prompt: 'native workflow', persist_context: false } }, 2: { class_type: 'PreviewAny', inputs: { source: ['1', 0] } } });
     await execute({ 1: { class_type: 'ClaudeNode', inputs: { prompt: 'native workflow', model: 'Opus 4.6', 'model.max_tokens': 5000, 'model.reasoning_effort': 'off', 'model.temperature': 1, seed: 2, system_prompt: '' } }, 2: { class_type: 'PreviewAny', inputs: { source: ['1', 0] } } });
+    await execute({ 1: { class_type: 'OneYesDecision', inputs: { model: 'jev-latest', state: '方案', instructions: '可交付吗', mode: '是非判断', criteria: '' } }, 2: { class_type: 'PreviewAny', inputs: { source: ['1', 0] } } });
     const unavailable = await execute({ 1: { class_type: 'ElevenLabsVoiceSelector', inputs: { voice: 'Roger (male, american)' } }, 2: { class_type: 'ElevenLabsTextToSpeech', inputs: { voice: ['1', 0], text: 'test', stability: .5, apply_text_normalization: 'auto', model: 'eleven_multilingual_v2', 'model.speed': 1, 'model.similarity_boost': .75, 'model.use_speaker_boost': false, 'model.style': 0, language_code: '', seed: 1, output_format: 'mp3_44100_192' } }, 3: { class_type: 'PreviewAny', inputs: { source: ['2', 0] } } }, 'error');
     assert.match(JSON.stringify(unavailable.status.messages), /OneYes 当前尚未接入 ElevenLabs/);
     const native = await fetch(origin + '/oneyes-test/native');
     const verification = await native.text();
     assert.equal(native.status, 200, verification);
-    assert.equal(JSON.parse(verification).nativeNodes, 20);
+    const { nativeNodes } = JSON.parse(verification);
+    assert.equal(nativeNodes, 22);
+    const oneYesNodes = nativeNodes + Object.keys(nodes).filter(name => name.startsWith('OneYes')).length;
     const bytedance = await fetch(origin + '/oneyes-test/bytedance');
     const bytedanceVerification = await bytedance.text();
     assert.equal(bytedance.status, 200, bytedanceVerification);
     const bytedanceContracts = JSON.parse(bytedanceVerification);
+    assert.deepEqual(bytedanceContracts.registered, ['ByteDanceTextToVideoNode', 'ByteDanceImageToVideoNode', 'ByteDanceFirstLastFrameNode']);
+    for (const name of bytedanceContracts.registered) assert.ok(nodes[name], `Missing actual ComfyUI node ${name}`);
     assert.equal(bytedanceContracts.noResubmission, true);
     const builtins = await fetch(origin + '/oneyes-test/builtins');
     const builtinVerification = await builtins.text();
@@ -118,9 +133,9 @@ try {
     assert.equal(elevenlabs.status, 200, elevenlabsVerification);
     const elevenlabsContracts = JSON.parse(elevenlabsVerification);
     assert.equal(elevenlabsContracts.registered.length, 8);
-    console.log(JSON.stringify({ engine: 'ComfyUI', oneYesNodes: 24, elevenlabsContracts, bytedanceContracts, nativeContracts: JSON.parse(verification), builtinContracts, oneYesGraphs: 'success with test-only transport; no paid requests', localGraph: 'success', localAuth: 'verified', native: process.platform + '-' + process.arch }));
+    console.log(JSON.stringify({ engine: 'ComfyUI', oneYesNodes, elevenlabsContracts, bytedanceContracts, nativeContracts: JSON.parse(verification), builtinContracts, oneYesGraphs: 'success with test-only transport; no paid requests', localGraph: 'success', localAuth: 'verified', native: process.platform + '-' + process.arch }));
     assert.ok(!(await readdir(directory)).some(name => ['runtime', 'python', 'uv-cache'].includes(name)), 'Fresh launch must not create/download a Python environment');
-    await writeFile(path.resolve('desktop-smoke-result.json'), JSON.stringify({ nodes: 24, elevenlabsContracts, bytedanceContracts, nativeContracts: JSON.parse(verification), builtinContracts, oneYesGraphs: 'success', localGraph: 'success', relocatedOfflineRuntime: true, platform: process.platform, arch: process.arch }));
+    await writeFile(path.resolve('desktop-smoke-result.json'), JSON.stringify({ nodes: oneYesNodes, elevenlabsContracts, bytedanceContracts, nativeContracts: JSON.parse(verification), builtinContracts, oneYesGraphs: 'success', localGraph: 'success', relocatedOfflineRuntime: true, platform: process.platform, arch: process.arch }));
 } catch (error) {
     try { console.error(await readFile(path.join(directory, 'engine-error.log'), 'utf8')); } catch {}
     throw error;

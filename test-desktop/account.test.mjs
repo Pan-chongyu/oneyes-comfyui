@@ -94,7 +94,7 @@ test('direct login, safe catalog, selected keys and encrypted restart/refresh', 
     assert.deepEqual(catalog.groups, [{ id: 5, name: 'SVIP', platform: 'OpenAI' }]);
     assert.doesNotMatch(JSON.stringify(catalog), /never-render|private|secret/);
     await f.account.call('configure', { account_id: user.id, image_id: key.id, text_id: key.id });
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
     assert.equal(f.requests.filter(r => r.pathname === '/keys/8').length, 1);
     for (const file of ['account.json', 'vault.json']) assert.doesNotMatch(await readFile(path.join(f.directory, file), 'utf8'), /secret|creator@example|sk-never/);
     assert.ok(!(await readFile(path.join(f.directory, 'account.json'), 'utf8')).includes(avatar), 'Avatar data must be encrypted with the cached identity');
@@ -103,11 +103,11 @@ test('direct login, safe catalog, selected keys and encrypted restart/refresh', 
     assert.equal((await restored.call('restore')).connected, true);
     assert.equal(restored.state().user.avatar_url, avatar);
     assert.equal((await f.store.read()).refresh_token, 'rotated-refresh-1');
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
     assert.ok(f.requests.every(r => r.url.startsWith('https://oneyes.ai/api/v1/')));
     await f.vault.save({ text: 'manual-secret' });
     await restored.call('logout');
-    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: true, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
     assert.equal((await createAccount(f.dependencies).call('restore')).user, null);
 });
 
@@ -150,14 +150,14 @@ test('first connection configures image and text without exposing keys; manual c
     await f.login();
     const state = await f.account.call('auto-configure', { account_id: user.id });
     assert.deepEqual(state.profiles, { image: 8, text: 8 });
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
     assert.doesNotMatch(JSON.stringify(state), /never-render|secret/);
     const count = f.requests.length;
     await f.vault.save({ default: 'manual-key' });
     await f.account.call('auto-configure', { account_id: user.id });
     assert.equal(f.requests.length, count, 'A configured account must not fetch or rewrite keys on every launch');
     await f.account.call('logout');
-    assert.deepEqual(await f.vault.status(), { default: true, image: false, text: false, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
 });
 
 test('empty direct account creates one workflow key; desktop reuse stays read-only', async t => {
@@ -173,7 +173,7 @@ test('empty direct account creates one workflow key; desktop reuse stays read-on
     } });
     await f.login();
     await f.account.call('auto-configure', { account_id: user.id });
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
     await f.account.call('auto-configure', { account_id: user.id });
     assert.equal(writes, 1);
     const unavailable = await fixture(t, { broker: async operation => {
@@ -186,7 +186,7 @@ test('empty direct account creates one workflow key; desktop reuse stays read-on
     const state = await unavailable.account.call('auto-configure', { account_id: user.id });
     assert.equal(state.connected, true);
     assert.match(state.error, /暂无可用/);
-    assert.deepEqual(await unavailable.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await unavailable.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
 });
 
 test('official verification requirements are respected before password submission', async t => {
@@ -194,6 +194,126 @@ test('official verification requirements are respected before password submissio
     await assert.rejects(f.login(), /官网验证/);
     assert.equal(f.requests.length, 1);
     assert.equal(f.requests[0].init.method, 'GET');
+});
+
+test('automatic profiles respect platform boundaries and normalize group labels from both APIs', async t => {
+    const groups = [
+        { id: 10, name: 'VIP', platform: 'OpenAI' },
+        { id: 11, name: ' SVIP ', platform: ' OpenAI ' },
+        { id: 12, name: ' Video ', platform: 'Grok' },
+        { id: 13, name: 'Video', platform: 'Other' },
+        { id: 15, name: ' 音频 ', platform: 'grok' },
+        { id: 16, name: 'Audio', platform: 'Grok' },
+        { id: 14, name: ' DeepSeek ', platform: ' DeepSeek ' },
+    ];
+    const items = groups.map(group => ({ ...key, id: group.id + 10, group_id: group.id, group }));
+    const f = await fixture(t, { broker: async (operation, args) => {
+        if (operation === 'profile') return user;
+        if (operation === 'groups') return groups.slice(0, -1);
+        if (operation === 'keys') return { items, total: items.length };
+        if (operation === 'key') return items.find(item => item.id === args.id);
+        throw new Error('Unexpected operation');
+    } });
+    await f.account.call('reuse');
+    const state = await f.account.call('auto-configure', { account_id: user.id });
+    assert.deepEqual(state.profiles, { image: 21, text: 24, video: 22 });
+    const catalog = await f.account.call('catalog', { account_id: user.id });
+    assert.deepEqual(catalog.groups[2], { id: 12, name: 'Video', platform: 'Grok' });
+    assert.deepEqual(catalog.keys.at(-1).group, { id: 14, name: 'DeepSeek', platform: 'DeepSeek' });
+});
+
+test('a group change during automatic selection does not silently save a different billing group', async t => {
+    const f = await fixture(t, { broker: async operation => {
+        if (operation === 'profile') return user;
+        if (operation === 'groups') return [group];
+        if (operation === 'keys') return { items: [key], total: 1 };
+        if (operation === 'key') return { ...key, group_id: 9 };
+        throw new Error('Unexpected operation');
+    } });
+    await f.vault.save({ video: 'manual-video' });
+    await f.account.call('reuse');
+    const state = await f.account.call('auto-configure', { account_id: user.id });
+    assert.match(state.error, /分组已变化/);
+    assert.equal(state.profiles, undefined);
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: true, jev: false });
+});
+
+test('explicit default profiles survive restart even when initial automatic setup did not finish', async t => {
+    const video = { ...key, id: 9, group_id: 6, group: { id: 6, name: 'Video', platform: 'grok' } };
+    const f = await fixture(t, { broker: async (operation, args) => {
+        if (operation === 'profile') return user;
+        if (operation === 'groups') return [group, video.group];
+        if (operation === 'keys') return { items: [key, video], total: 2 };
+        if (operation === 'key') return args.id === video.id ? video : key;
+        throw new Error('Unexpected operation');
+    } });
+    await f.account.call('reuse');
+    await f.account.call('configure', { account_id: user.id, image_id: key.id, text_id: key.id, claude_id: 0, gemini_id: 0, grok_id: 0, video_id: 0 });
+    const restored = createAccount(f.dependencies);
+    await restored.call('restore');
+    const state = await restored.call('auto-configure', { account_id: user.id });
+    assert.deepEqual(state.profiles, { image: key.id, text: key.id });
+    assert.equal((await f.vault.status()).video, false);
+});
+
+test('an existing account checks only new JEV access, preserves previous platform choices and never creates a key', async t => {
+    const groups = [
+        group, { id: 6, name: 'JEV', platform: 'Other' }, { id: 7, name: 'Other', platform: 'TypeSafe' },
+        { id: 8, name: 'Video', platform: 'Grok' }, { id: 9, name: ' JEV ', platform: ' TypeSafe ' },
+    ];
+    const items = groups.map(group => ({ ...key, id: group.id + 3, group_id: group.id, group }));
+    items.push({ ...items.at(-1), id: 1, status: 'disabled' });
+    const f = await fixture(t, { fetcher: (route, init) => {
+        if (route === '/auth/refresh') return json({ access_token: 'access' });
+        if (route === '/auth/me') return json(user);
+        if (route === '/auth/logout') return json({});
+        if (route === '/groups/available') return json(groups);
+        if (route === '/keys' && init.method === 'GET') return json({ items, total: items.length });
+        if (route === '/keys/12') return json({ ...items[4], key: 'jev-example-secret' });
+        throw new Error('Unexpected request');
+    } });
+    await f.store.write({ source: 'login', user, refresh_token: 'refresh', profiles: { image: key.id, text: key.id }, native_profiles_configured: true });
+    await f.vault.saveAccount(user.id, { image: key.key, default: key.key, text: key.key });
+    await f.account.call('restore');
+    const state = await f.account.call('auto-configure', { account_id: user.id });
+    assert.deepEqual(state.profiles, { image: key.id, text: key.id, jev: 12 });
+    assert.equal((await f.vault.status()).jev, true);
+    assert.doesNotMatch(JSON.stringify(state), /jev-example-secret/);
+    assert.doesNotMatch(await readFile(path.join(f.directory, 'vault.json'), 'utf8'), /jev-example-secret/);
+    const count = f.requests.length;
+    await f.account.call('auto-configure', { account_id: user.id });
+    assert.equal(f.requests.length, count);
+    assert.equal(f.requests.filter(r => r.pathname === '/keys' && r.init.method === 'POST').length, 0);
+    await f.account.call('logout');
+    assert.equal((await f.vault.status()).jev, false);
+});
+
+test('JEV selection verifies the platform and group, preserves manual keys and respects an explicit reset', async t => {
+    const jev = { id: 6, name: 'JEV', platform: 'typesafe' };
+    const selected = { ...key, id: 9, group_id: jev.id, group: null };
+    const f = await fixture(t, { broker: async (operation, args) => {
+        if (operation === 'profile') return user;
+        if (operation === 'groups') return [group, jev];
+        if (operation === 'keys') return { items: [key, selected], total: 2 };
+        if (operation === 'key') return args.id === selected.id ? selected : key;
+        throw new Error('Unexpected operation');
+    } });
+    await f.vault.save({ jev: 'manual-jev' });
+    await f.account.call('reuse');
+    const options = { account_id: user.id, image_id: key.id, text_id: key.id };
+    const state = await f.account.call('auto-configure', options);
+    assert.deepEqual(state.profiles, { image: key.id, text: key.id });
+    await f.account.call('logout');
+    assert.equal((await f.vault.status()).jev, true);
+    await f.account.call('reuse');
+    await assert.rejects(f.account.call('configure', { ...options, jev_id: key.id }), /TypeSafe.*JEV/);
+    await f.account.call('configure', { ...options, jev_id: selected.id });
+    assert.equal(f.account.state().profiles.jev, selected.id);
+    await f.account.call('configure', { ...options, jev_id: 0 });
+    const restored = createAccount(f.dependencies);
+    await restored.call('restore');
+    await restored.call('auto-configure', options);
+    assert.equal((await f.vault.status()).jev, false);
 });
 
 test('native providers select separate platform keys and Video never uses the Grok text group', async t => {
@@ -216,7 +336,7 @@ test('native providers select separate platform keys and Video never uses the Gr
     assert.equal(f.requests.length, count);
     await f.vault.save({ gemini: 'manual-gemini-secret' });
     await f.account.call('logout');
-    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: true, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: true, grok: false, video: false, jev: false });
 });
 
 test('desktop reuse pins identity and never copies account tokens or creates Canvas keys', async t => {
@@ -238,7 +358,7 @@ test('desktop reuse pins identity and never copies account tokens or creates Can
     const stale = await f.account.call('restore');
     assert.equal(stale.connected, false);
     assert.match(stale.error, /账号已切换/);
-    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
     assert.equal((await f.account.call('reuse')).user.id, 18);
     await f.account.call('logout');
     assert.equal(active.id, 18);
@@ -254,10 +374,10 @@ test('offline restore keeps cached identity and existing keys for original workf
     assert.equal(state.user.id, user.id);
     assert.equal(state.connected, false);
     assert.equal(state.user.avatar_url, avatar, 'Offline restart must keep the last account avatar');
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
     const expired = createAccount({ ...f.dependencies, fetcher: async () => json({}, 401) });
     assert.equal((await expired.call('restore')).user, null);
-    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
 });
 
 test('reads can fall back, writes with uncertain results are not replayed', async t => {
@@ -284,7 +404,7 @@ test('new Key reuses existing name/group, rejects inactive keys and unknown grou
     const blocked = await fixture(t, { broker: async operation => operation === 'profile' ? user : operation === 'key' ? { ...key, status: 'disabled' } : null });
     await blocked.account.call('reuse');
     await assert.rejects(blocked.account.call('configure', { account_id: user.id, image_id: 8, text_id: 8 }), /停用/);
-    assert.deepEqual(await blocked.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false });
+    assert.deepEqual(await blocked.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
 });
 
 test('new Key uses only an available group and a fixed ComfyUI name', async t => {

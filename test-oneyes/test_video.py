@@ -49,6 +49,31 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await reopened.video(self.payload, endpoint="/videos"), path)
                 self.assertEqual(self.calls, before)
 
+    async def test_multipart_identity_includes_frame_contents_position_and_local_seed(self):
+        async def reply(origin, path, key, payload=None, multipart=None):
+            self.calls.append(path)
+            if path == "/models":
+                return {"data": [{"id": "doubao-seedance-2.5-flash"}]}, 1
+            if path == "/videos":
+                self.assertIsNone(payload)
+                values = {field["name"]: value for field, _, value in multipart._fields}
+                self.assertNotIn("seed", values)
+                self.assertEqual(values["generate_audio"], "false")
+                return {"id": str(len(self.calls))}, 1
+            return {"status": "completed", "url": "https://example.com/test.mp4"}, 1
+        async def download(url, target):
+            target.write_bytes(b"original")
+        self.client.request = reply
+        self.client.download = download
+        async def generate(first, last, seed):
+            return await self.client.video({"model": "doubao-seedance-2.5-flash", "generate_audio": False}, endpoint="/videos",
+                                           frames={"first_frame": first, "last_frame": last}, local_seed=seed)
+        original = await generate(b"a", b"b", 1)
+        self.assertEqual(original, await generate(b"a", b"b", 1))
+        self.assertNotEqual(original, await generate(b"b", b"a", 1))
+        self.assertNotEqual(original, await generate(b"a", b"b", 2))
+        self.assertEqual(self.calls.count("/videos"), 3)
+
     async def test_failed_content_download_recovers_original_job_without_reposting(self):
         self.client.request = self.transport({"url": "/v1/videos/public-task/content"})
         async def unavailable(record, key, target):

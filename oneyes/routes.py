@@ -1,10 +1,12 @@
 import hmac
 import os
+from functools import cache
 
+import aiohttp
 from aiohttp import web
 from server import PromptServer
 
-from .service import OneYesClient, OneYesError
+from .service import OneYesClient, OneYesError, model_kind
 from .storage import PROFILES
 
 
@@ -42,6 +44,21 @@ async def save_settings(request):
     return web.json_response({"configured": client.vault.status()})
 
 
+@cache
+def model_nodes():
+    # The adapters import this module's client, so build the index after registration.
+    from .native import NATIVE_NODES, NativeNode, GPTImage
+
+    nodes = {node.define_schema().node_id: (node.profile, node.supports_model) for node in NATIVE_NODES if issubclass(node, NativeNode)}
+    nodes.update({
+        "OneYesImage": ("image", GPTImage.supports_model),
+        "OneYesImageEdit": ("image", GPTImage.supports_model),
+        "OneYesText": ("text", lambda value: model_kind(value) == "chat"),
+        "OneYesDecision": ("jev", lambda value: model_kind(value) == "decision"),
+    })
+    return nodes
+
+
 @PromptServer.instance.routes.get("/oneyes/models/{profile}")
 async def models(request):
     authorize(request)
@@ -49,10 +66,22 @@ async def models(request):
     if profile not in PROFILES:
         raise web.HTTPBadRequest()
     try:
-        return web.json_response(await client.models(profile), headers={"Cache-Control": "no-store"})
+        node_id = request.query.get("node")
+        nodes = model_nodes()
+        if node_id and (node_id not in nodes or nodes[node_id][0] != profile):
+            raise web.HTTPBadRequest()
+        result = await client.models(profile)
+        if node_id:
+            matches = nodes[node_id][1]
+            result = {**result, "models": [model for model in result["models"] if matches(model)]}
+        else:
+            # Keep the complete upstream inventory, including models with no local adapter.
+            supported = {model: [name for name, (role, matches) in nodes.items() if (profile == "default" or role == profile) and matches(model)] for model in result["models"]}
+            result = {**result, "nodes": supported}
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
     except (OneYesError, ValueError) as error:
         return web.json_response({"error": str(error)}, status=400)
-    except (OSError, TimeoutError):
+    except (aiohttp.ClientError, OSError, TimeoutError):
         return web.json_response({"error": "模型列表连接失败，请检查网络或代理后重试"}, status=502)
 
 
@@ -65,9 +94,7 @@ async def tasks(request):
 @PromptServer.instance.routes.get("/oneyes/native-nodes")
 async def native_nodes(request):
     authorize(request)
-    # Imported here because native adapters share the client owned by these routes.
-    from .native import NATIVE_NODES, NativeNode
     from .elevenlabs import UNAVAILABLE_NODES, UNAVAILABLE_REASON
-    metadata = {node.define_schema().node_id: {"profile": node.profile, "prefixes": node.model_prefixes, "includes": node.model_includes, "excludes": node.model_excludes} for node in NATIVE_NODES if issubclass(node, NativeNode)}
+    metadata = {name: {"profile": role} for name, (role, _) in model_nodes().items()}
     metadata.update({node.define_schema().node_id: {"unavailable": UNAVAILABLE_REASON} for node in UNAVAILABLE_NODES})
     return web.json_response(metadata)

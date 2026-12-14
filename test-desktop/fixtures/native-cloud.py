@@ -23,7 +23,7 @@ async def check_native(request):
     calls = []
     stream = BytesIO(); Image.new('RGBA', (17, 23), (30, 70, 90, 51)).save(stream, 'PNG')
     encoded = base64.b64encode(stream.getvalue()).decode()
-    models = ['gpt-image-2', 'gpt-image-2.5', 'gpt-6.1-sol', 'claude-opus-4-6', 'gemini-2.5-flash-image', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-image', 'grok-imagine-image-2.0', 'grok-imagine-video']
+    models = ['gpt-image-2', 'gpt-image-2.5', 'gpt-6.1-sol', 'claude-opus-4-6', 'gemini-2.5-flash-image', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-image', 'gemini-nano-banana-2.1', 'grok-imagine-image-2.0', 'grok-imagine-video']
 
     async def reply(origin, path, key, payload=None, multipart=None):
         assert origin in (*ORIGINS, 'https://oneyes.ai/v1beta')
@@ -111,6 +111,9 @@ async def check_native(request):
         output = await native.NanoBanana.execute('prompt', 'gemini-3.1-flash-image', 1, '16:9', '4K', 'IMAGE+TEXT', 'HIGH', images=image)
         assert tuple(output[2].shape) == (1, 23, 17, 4)
         await native.NanoBananaV2.execute('prompt', {'model': 'Nano Banana 2 (Gemini 3.1 Flash Image)', 'resolution': '4K', 'aspect_ratio': '16:9', 'thinking_level': 'HIGH', 'images': {'image': image}}, 1, 'IMAGE+TEXT')
+        await native.NanoBananaV2.execute('prompt', {'model': 'gemini-nano-banana-2.1', 'resolution': '4K', 'aspect_ratio': '16:9'}, 1, 'IMAGE+TEXT')
+        assert calls[-1][1] == '/models/gemini-nano-banana-2.1:generateContent'
+        assert not {'temperature', 'topP'}.intersection(calls[-1][2]['generationConfig'])
         assert any(value[2].get('generationConfig', {}).get('imageConfig', {}).get('imageSize') == '4K' for value in calls if value[2])
 
         await native.GrokImage.execute('grok-imagine-image-2.0', 'prompt', '16:9', 1, 10)

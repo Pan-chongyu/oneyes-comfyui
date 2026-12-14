@@ -8,6 +8,7 @@ import comfy.model_management
 from comfy_api.latest import ComfyExtension, io
 
 from .routes import client
+from .jev import MODES, decide
 from .native import NATIVE_NODES
 from .elevenlabs import ELEVENLABS_NODES
 
@@ -75,9 +76,31 @@ class OneYesText(io.ComfyNode):
         return io.NodeOutput(await client.text(model, prompt, system, temperature))
 
 
+class OneYesDecision(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="OneYesDecision", display_name="OneYes JEV 决策", category="OneYes/文字",
+            description="使用 TypeSafe / JEV 分组判断内容、选择方案或评分。数值输出分别为“是”的概率、所选方案的置信度或从 0 起算的评分。",
+            inputs=[
+                io.String.Input("model", display_name="模型", default="jev-latest"),
+                io.String.Input("state", display_name="待判断内容", multiline=True),
+                io.String.Input("instructions", display_name="问题", multiline=True),
+                io.Combo.Input("mode", display_name="判断方式", options=list(MODES), default="是非判断"),
+                io.String.Input("criteria", display_name="选项或等级", multiline=True, optional=True, default="", tooltip="是非判断留空。选择或评分至少填写两行，每行一项，评分等级由低到高。"),
+            ],
+            outputs=[io.String.Output(display_name="结果"), io.Float.Output(display_name="数值"), io.String.Output(display_name="决策详情 JSON")],
+        )
+
+    @classmethod
+    async def execute(cls, model, state, instructions, mode, criteria=""):
+        comfy.model_management.throw_exception_if_processing_interrupted()
+        return io.NodeOutput(*await decide(client, model, state, instructions, mode, criteria))
+
+
 class OneYesExtension(ComfyExtension):
     async def get_node_list(self):
-        return [OneYesImage, OneYesImageEdit, OneYesRecoverImage, OneYesText, *NATIVE_NODES, *ELEVENLABS_NODES]
+        return [OneYesImage, OneYesImageEdit, OneYesRecoverImage, OneYesText, OneYesDecision, *NATIVE_NODES, *ELEVENLABS_NODES]
 
 
 async def comfy_entrypoint():

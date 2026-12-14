@@ -10,8 +10,8 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
     root.innerHTML = template;
     const { section: initialSection } = await import('/oneyes-native.js');
     const $ = id => root.querySelector('#' + id);
-    const profiles = ['default', 'image', 'text', 'claude', 'gemini', 'grok', 'video'];
-    let current, modelValues = [], accountBusy = false, catalogFor = '', twoFactor = false;
+    const profiles = ['default', 'image', 'text', 'claude', 'gemini', 'grok', 'video', 'jev'];
+    let current, modelCatalog, modelRequest = 0, accountBusy = false, catalogFor = '', twoFactor = false;
     let avatarIdentity = '';
     const avatar = $('account-avatar'), avatarFallback = $('account-avatar-fallback');
     avatar.onload = () => { avatar.hidden = false; avatarFallback.style.display = 'none'; };
@@ -31,6 +31,8 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
         }
         root.querySelectorAll('.page').forEach(page => page.hidden = page.id !== selected);
         message('');
+        if (selected === 'models') void refreshModels();
+        else modelRequest++;
     }
     for (const button of root.querySelectorAll('nav button')) {
         button.onclick = () => navigate(button.dataset.tab);
@@ -50,7 +52,9 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
     function configured(values) { for (const name of profiles) $(name + '-configured').textContent = values[name] ? '已保存' : ''; }
     function render(state) {
         if (!root.isConnected) return;
+        const changedAccount = current && current.account?.user?.id !== state.account?.user?.id;
         current = state;
+        if (changedAccount && !$('models').hidden) void refreshModels();
         $('version').textContent = 'v' + state.version;
         if (state.platform === 'darwin') root.classList.add('macos');
         if (state.configured) configured(state.configured);
@@ -121,26 +125,28 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
         function platformScore(key, role) {
             const group = groupFor(key), platform = group.platform?.toLowerCase(), name = group.name?.trim().toLowerCase();
             if (role === 'video') return platform === 'grok' && name === 'video' ? 30 : 0;
-            if (role === 'grok') return platform === 'grok' && name !== 'video' ? 30 : 0;
+            if (role === 'grok') return platform === 'grok' && !/^(video|audio|音频)$/.test(name) ? 30 : 0;
+            if (role === 'jev') return platform === 'typesafe' && name === 'jev' ? 30 : 0;
             if (role === 'claude') return /^(anthropic|claude)$/.test(platform) ? 30 : 0;
             if (role === 'gemini') return /^(google|gemini)$/.test(platform) ? 30 : 0;
-            if (role === 'text' && platform === 'deepseek') return 20;
+            if (role === 'text' && platform === 'deepseek' && name === 'deepseek') return 20;
             return platform === 'openai' ? name === 'svip' ? 15 : name === 'vip' ? 10 : 5 : 0;
         }
-        for (const role of ['image', 'text', 'claude', 'gemini', 'grok', 'video']) {
+        for (const role of profiles.slice(1)) {
             const select = $('account-' + role), old = select.value;
             const native = !['image', 'text'].includes(role);
             select.replaceChildren(new Option(native ? '使用默认 Key' : available.length ? '请选择 Key' : '暂无可用 Key', ''));
             for (const key of data.keys) {
                 const group = groupFor(key), option = new Option(`${key.name || 'Key ' + key.id} · ${group.platform || '平台'} / ${group.name || key.group_id}${key.usable ? '' : '（不可用）'}`, String(key.id));
-                option.disabled = !key.usable; select.add(option);
+                option.disabled = !key.usable || role === 'jev' && !platformScore(key, role); select.add(option);
             }
-            const ranked = available.slice().sort((a, b) => {
-                return platformScore(b, role) - platformScore(a, role) || a.id - b.id;
-            });
+            const eligible = available.filter(key => role !== 'jev' || platformScore(key, role));
             const saved = current.account.profiles?.[role];
-            const preferred = available.find(key => key.id === preferredId && platformScore(key, role));
-            select.value = preferred ? String(preferred.id) : available.some(key => key.id === saved) ? String(saved) : available.some(key => String(key.id) === old) ? old : ranked[0] && platformScore(ranked[0], role) ? String(ranked[0].id) : '';
+            const preferred = eligible.find(key => key.id === preferredId && platformScore(key, role));
+            const selected = preferred || eligible.find(key => key.id === saved) || eligible.find(key => String(key.id) === old);
+            const recommend = !native || !current.account.profiles;
+            const best = recommend && eligible.filter(key => platformScore(key, role)).sort((a, b) => platformScore(b, role) - platformScore(a, role) || a.id - b.id)[0];
+            select.value = String(selected?.id ?? best?.id ?? '');
         }
         $('new-key-group').replaceChildren(new Option('请选择分组', ''));
         for (const group of data.groups) $('new-key-group').add(new Option(`${group.platform} / ${group.name}`, String(group.id)));
@@ -181,7 +187,7 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
         const key = await bridge.account('create-key', { account_id: current.account.user.id, group_id: Number($('new-key-group').value) });
         await loadCatalog(key.id); message('Key 已准备好，请确认用途并点击“应用所选 Key”。');
     });
-    for (const id of ['account-image', 'account-text', 'account-claude', 'account-gemini', 'account-grok', 'account-video', 'new-key-group']) $(id).onchange = () => renderAccount(current.account);
+    for (const id of ['account-image', 'account-text', 'account-claude', 'account-gemini', 'account-grok', 'account-video', 'account-jev', 'new-key-group']) $(id).onchange = () => renderAccount(current.account);
     $('key-form').addEventListener('submit', async event => {
         event.preventDefault(); const button = event.submitter; button.disabled = true;
         try {
@@ -199,12 +205,53 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
     action('forgot-password', () => bridge.openAccountPage('forgot-password'));
     action('open-data', () => bridge.openData());
     function renderModels() {
+        if (!modelCatalog) return;
         $('model-list').replaceChildren();
-        const values = modelValues.filter(value => value.toLowerCase().includes($('model-search').value.toLowerCase()));
+        const values = modelCatalog.models.filter(value => value.toLowerCase().includes($('model-search').value.trim().toLowerCase()));
         if (!values.length) $('model-list').textContent = '没有匹配的模型，请检查 Key 分组或搜索条件。';
-        for (const model of values) { const button = document.createElement('button'); button.textContent = model; button.onclick = async () => { await bridge.copyText(model); message('已复制模型 ID，可粘贴到节点的模型输入框。'); }; $('model-list').append(button); }
+        for (const model of values) {
+            const nodes = modelCatalog.nodes[model];
+            const button = document.createElement('button');
+            const name = document.createElement('span'), usage = document.createElement('small');
+            name.textContent = model;
+            usage.textContent = nodes.length ? [...new Set(nodes.map(nodeLabel))].join(' · ') : '当前用途暂无匹配节点';
+            button.title = nodes.join(' / ');
+            button.append(name, usage);
+            button.onclick = async () => { await bridge.copyText(model); message('已复制模型 ID，可粘贴到节点的模型输入框。'); };
+            $('model-list').append(button);
+        }
     }
-    action('refresh-models', async () => { const data = await bridge.models($('model-profile').value); modelValues = data.models; renderModels(); message(`已读取 ${modelValues.length} 个模型`); });
+    function nodeLabel(name) {
+        if (name.startsWith('OpenAIGPTImage')) return 'GPT 图片';
+        if (name.startsWith('GeminiNanoBanana')) return 'Nano Banana';
+        if (name.startsWith('GeminiImage')) return 'Gemini 图片';
+        if (name.startsWith('GeminiNode')) return 'Gemini 文字';
+        if (name.startsWith('GrokImageEdit')) return 'Grok 编辑';
+        return ({
+            OneYesImage: '文生图', OneYesImageEdit: '参考图编辑', OneYesText: '文字生成', OneYesDecision: 'JEV 决策',
+            OpenAIChatNode: 'ChatGPT', ClaudeNode: 'Claude', GrokVideoNode: 'Grok 视频', GrokImageNode: 'Grok 图片',
+            ByteDanceTextToVideoNode: '文生视频', ByteDanceImageToVideoNode: '图生视频', ByteDanceFirstLastFrameNode: '首尾帧',
+        })[name] || name;
+    }
+    async function refreshModels() {
+        const request = ++modelRequest;
+        modelCatalog = null;
+        $('refresh-models').disabled = true;
+        $('model-list').textContent = '正在读取当前 Key 的模型…';
+        message('');
+        try {
+            const result = await bridge.models($('model-profile').value);
+            if (request !== modelRequest || !root.isConnected) return;
+            modelCatalog = result;
+            renderModels();
+        } catch (error) {
+            if (request === modelRequest && root.isConnected) $('model-list').textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
+        } finally {
+            if (request === modelRequest && root.isConnected) $('refresh-models').disabled = false;
+        }
+    }
+    $('refresh-models').onclick = refreshModels;
+    $('model-profile').onchange = refreshModels;
     $('model-search').oninput = renderModels;
     action('refresh-tasks', async () => {
         const { tasks } = await bridge.tasks(); $('task-list').replaceChildren();
@@ -220,6 +267,6 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
     });
     const unsubscribe = bridge.onState(render);
     await bridge.state().then(render).catch(error => message(error.message));
-    return () => { unsubscribe(); window.removeEventListener('oneyes:panel', navigate); root.replaceChildren(); };
+    return () => { modelRequest++; unsubscribe(); window.removeEventListener('oneyes:panel', navigate); root.replaceChildren(); };
 
 }

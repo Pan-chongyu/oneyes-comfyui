@@ -1,6 +1,6 @@
 # 原版节点与 OneYes
 
-画布、队列、工作流文件、本地模型节点和自定义节点沿用 ComfyUI。下面的 19 个原版节点保留节点 ID、输入插槽和输出类型，由 OneYes 扩展接管云端请求；无需 Comfy 账号或 Comfy 积分。
+画布、队列、工作流文件、本地模型节点和自定义节点沿用 ComfyUI。下面的 22 个原版节点保留节点 ID、输入插槽和输出类型，由 OneYes 扩展接管云端请求；无需 Comfy 账号或 Comfy 积分。
 
 | 原版节点 | OneYes 接口 | Key 用途 |
 | --- | --- | --- |
@@ -11,8 +11,16 @@
 | GeminiImageNode、GeminiImage2Node、GeminiNanoBanana2、GeminiNanoBanana2V2 | Gemini generateContent 图片模式，保留尺寸、比例、思考结果与文字输出 | Gemini |
 | GrokImageNode、GrokImageEditNode / V2 | Grok 图片生成 / 编辑 | Grok 图片 |
 | GrokVideoNode | Grok 视频生成与任务查询 | Grok 视频，选择 Video 分组 |
+| ByteDanceTextToVideoNode、ByteDanceImageToVideoNode、ByteDanceFirstLastFrameNode | Seedance 文生视频、图生视频、首尾帧与原任务查询 | Grok 平台的 Video 分组 |
 
-原来的 4 个 OneYes 节点继续提供通用 Chat Completions、异步生图、参考图编辑与原图片任务取回。通用文字 Key 可使用 DeepSeek，与原版 ChatGPT 的 Responses 接口独立。
+另有 5 个 OneYes 节点，提供通用 Chat Completions、异步生图、参考图编辑、原图片任务取回和 JEV 决策。通用文字 Key 可使用 DeepSeek，与原版 ChatGPT 的 Responses 接口独立。
+
+## 按分组使用模型
+
+在“设置 → 用户 → 可用模型”切换 Key，查看该分组的完整模型 ID 及匹配的节点。列表中未匹配的模型可能需要其他用途的 Key 或尚未适配的接口。节点选择器只显示该节点匹配的型号。重启后用本地模型列表还原动态选项，首次新请求会重新读取分组权限。更换 Key 不会改写工作流里的模型。
+
+- Seedance 2.0、2.5 和 2.5 Flash 支持文生、单图、首尾帧。2.0 Fast 与 Mini 支持文生、单图。使用原版节点时，请选择当前分组提供的完整 `doubao-seedance-*` 型号。Fast、Mini 与 Flash 仅使用本地种子去重，上传原尺寸 PNG。参数不兼容时，按节点提示自行调整。
+- 搜索“OneYes JEV 决策”，在“待判断内容”连接文字输入，填写问题。选择方案时每行写一个选项，标准评分时从低到高逐行填写等级。数值输出分别为“是”的概率、所选方案的置信度、从 0 起算的评分。使用 TypeSafe / JEV 分组的现有 Key 调用 `/v1/systemone`，也可在更多平台里手动选择。
 
 ## 原版本地节点与依赖
 
@@ -30,11 +38,11 @@
 
 参考图片按原尺寸编码；遮罩透明度、GPT 图片涂鸦层、输出透明通道均保留。多张输出尺寸不同时，批次补齐画布，不缩放原图。GPT V2 / V3 的动态模型面板和种子参与任务去重。
 
-GPT 图片保存原回执，可在重启后保持参数和种子重新运行，或用原图片任务取回节点恢复。Grok 视频保持参数、种子和 Key 重新运行，只查询原任务并使用本机结果缓存。取消或断网不会自动重发付费请求；未收到提交回执时，应先在官网核对。Gemini 和 Grok 同步图片接口未提供可恢复回执，不声称支持跨重启恢复。
+GPT 图片保存原回执，可在重启后保持参数和种子重新运行，或用原图片任务取回节点恢复。Grok 和 Seedance 视频保持参数、种子和 Key 重新运行，只查询原任务并使用本机结果缓存。取消或断网不会自动重发付费请求；未收到提交回执时，应先在官网核对。Gemini 和 Grok 同步图片接口未提供可恢复回执，不声称支持跨重启恢复。
 
 ## 范围
 
-适配层仅调用固定的 OneYes 域名，图片与视频下载不携带 Key；Key 只在本机加密保存，不写入工作流。保留 ComfyUI 应用图标，原登录入口改为 OneYes。注册和找回密码打开 OneYes 官网。
+适配层仅调用固定的 OneYes 域名，第三方图片与视频下载不携带 Key；Key 只在本机加密保存，不写入工作流。保留 ComfyUI 应用图标，原登录入口改为 OneYes。注册和找回密码打开 OneYes 官网。
 
 尚未接入的其他原版付费供应商节点继续禁用；ElevenLabs 按下文保留工作流定义，不会将 OneYes 登录伪装成 Comfy 登录。Grok 图片等接口只有在 OneYes 对应分组实际提供模型时才能调用。不能把全部原版付费节点视为已兼容；GIF、SVG、原版视频编辑 / 延长、其他供应商专有接口需分别适配。OneYes 不提供的模型能力不会由本机补造。
 

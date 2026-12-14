@@ -2,6 +2,19 @@ const { brokerCall } = require('./account-broker.cjs');
 
 const bases = ['https://oneyes.ai/api/v1', 'https://api.oneyes.ai/api/v1'];
 const KEY_NAME = 'ComfyUI_工作流';
+const nativeGroups = {
+    claude: group => /^(anthropic|claude)$/i.test(group.platform),
+    gemini: group => /^(gemini|google)$/i.test(group.platform),
+    grok: group => /^grok$/i.test(group.platform) && !/^(video|audio|音频)$/i.test(group.name),
+    video: group => /^grok$/i.test(group.platform) && /^video$/i.test(group.name),
+    jev: group => /^typesafe$/i.test(group.platform) && /^jev$/i.test(group.name),
+};
+
+function configuredProfiles(session) {
+    // Versions before JEV stored a single flag for the four existing platform choices.
+    return session.native_profiles_configured === true ? ['claude', 'gemini', 'grok', 'video'] : session.native_profiles_configured || [];
+}
+
 function safeAvatar(value) {
     if (typeof value !== 'string') return '';
     value = value.trim();
@@ -19,8 +32,11 @@ function safeUser(value) {
 function usable(key) {
     return key?.status === 'active' && !(key.expires_at && Date.parse(key.expires_at) <= Date.now()) && !(Number(key.quota) > 0 && Number(key.quota_used) >= Number(key.quota));
 }
+function safeGroup(group) {
+    return { id: group.id, name: String(group.name || '').trim(), platform: String(group.platform || '').trim() };
+}
 function safeKey(key) {
-    return { id: key.id, name: String(key.name || ''), group_id: key.group_id, usable: usable(key), group: key.group ? { id: key.group.id, name: String(key.group.name || ''), platform: String(key.group.platform || '') } : null };
+    return { id: key.id, name: String(key.name || ''), group_id: key.group_id, usable: usable(key), group: key.group ? safeGroup(key.group) : null };
 }
 function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogin }) {
     let session, access, challenge, connected = false, error = '', queue = Promise.resolve();
@@ -98,12 +114,19 @@ function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogi
     async function groups() {
         const values = session.source === 'desktop' ? await broker('groups', {}, session.user.id) : await request('GET', '/groups/available');
         if (!Array.isArray(values)) throw new Error('分组列表格式无效，请刷新');
-        return values.map(group => ({ id: group.id, name: String(group.name || ''), platform: String(group.platform || '') }));
+        return values.map(safeGroup);
     }
-    async function key(id) {
+    async function key(id, { expectedGroupId, requireJev = false } = {}) {
         if (!Number.isSafeInteger(id) || id <= 0) throw new Error('请选择有效的 Key');
         const value = session.source === 'desktop' ? await broker('key', { id }, session.user.id) : await request('GET', `/keys/${id}`);
         if (value?.id !== id || !usable(value) || typeof value.key !== 'string' || !value.key.trim() || /[\r\n\0]/.test(value.key)) throw new Error('Key 已删除、停用、过期或额度耗尽，请刷新列表');
+        const groupId = value.group_id === undefined ? value.group?.id : value.group_id;
+        if (expectedGroupId != null && groupId !== undefined && groupId !== expectedGroupId) throw new Error('Key 分组已变化，请刷新列表并确认');
+        if (requireJev) {
+            const group = value.group?.id === groupId && value.group?.platform && value.group?.name
+                ? safeGroup(value.group) : (await groups()).find(item => item.id === groupId);
+            if (!group || !nativeGroups.jev(group)) throw new Error('请选择 TypeSafe 平台 JEV 分组的 Key');
+        }
         return value.key;
     }
     async function call(operation, args = {}) {
@@ -161,11 +184,13 @@ function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogi
         if (operation === 'catalog') return { groups: await groups(), keys: (await listKeys()).map(safeKey) };
         if (operation === 'auto-configure') {
             const configured = await vault.status();
-            if ((configured.default || configured.image && configured.text) && session.native_profiles_configured) return view();
+            const checked = configuredProfiles(session);
+            if ((configured.default || configured.image && configured.text) && Object.keys(nativeGroups).every(name => checked.includes(name) || configured[name])) return view();
             try {
                 if (!connected) return view();
-                const availableGroups = await groups(), keys = (await listKeys()).filter(usable);
+                const availableGroups = await groups(), keys = (await listKeys()).map(safeKey).filter(value => value.usable);
                 const groupFor = value => availableGroups.find(group => group.id === value.group_id) || value.group || {};
+                const selectedKey = value => key(value.id, { expectedGroupId: groupFor(value).id });
                 const rank = value => { const group = groupFor(value); return (/^svip$/i.test(group.name) ? 20 : /^vip$/i.test(group.name) ? 10 : 0) + (value.name === KEY_NAME ? 1 : 0); };
                 let image = keys.filter(value => /^openai$/i.test(groupFor(value).platform)).sort((a, b) => rank(b) - rank(a) || a.id - b.id)[0];
                 if (!image && !configured.default && !configured.image && session.source === 'login') {
@@ -174,31 +199,33 @@ function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogi
                 }
                 const text = keys.find(value => /^deepseek$/i.test(groupFor(value).platform) && /^deepseek$/i.test(groupFor(value).name)) || image;
                 const changes = {}, profiles = { ...session.profiles };
-                if (!configured.default && !configured.image && image) { changes.image = await key(image.id); changes.default = changes.image; profiles.image = image.id; }
-                if (!configured.default && !configured.text && text) { changes.text = image?.id === text.id && changes.image ? changes.image : await key(text.id); profiles.text = text.id; }
-                for (const [profile, platform] of [['claude', /^(anthropic|claude)$/i], ['gemini', /^(gemini|google)$/i], ['grok', /^grok$/i], ['video', /^grok$/i]]) {
-                    if (configured[profile]) continue;
-                    const candidates = keys.filter(value => { const group = groupFor(value); return platform.test(group.platform) && (profile === 'video' ? /^video$/i.test(group.name) : profile === 'grok' ? !/^video$/i.test(group.name) : true); });
+                if (!configured.default && !configured.image && image) { changes.image = await selectedKey(image); changes.default = changes.image; profiles.image = image.id; }
+                if (!configured.default && !configured.text && text) { changes.text = image?.id === text.id && changes.image ? changes.image : await selectedKey(text); profiles.text = text.id; }
+                for (const [profile, matches] of Object.entries(nativeGroups)) {
+                    if (configured[profile] || checked.includes(profile)) continue;
+                    const candidates = keys.filter(value => matches(groupFor(value)));
                     const selected = candidates.sort((a, b) => rank(b) - rank(a) || a.id - b.id)[0];
-                    if (selected) { changes[profile] = await key(selected.id); profiles[profile] = selected.id; }
+                    if (selected) { changes[profile] = await selectedKey(selected); profiles[profile] = selected.id; }
                 }
                 if (Object.keys(changes).length) await vault.saveAccount(session.user.id, changes);
-                await save({ ...session, profiles, native_profiles_configured: true });
-                error = !configured.image && !image ? '已登录，暂无可用的图片 Key；请选择或新建 Key，也可直接打开本地画布。' : '';
+                await save({ ...session, profiles, native_profiles_configured: Object.keys(nativeGroups) });
+                error = !configured.default && !configured.image && !image ? '已登录，暂无可用的图片 Key；请选择或新建 Key，也可直接打开本地画布。' : '';
             } catch (failure) { error = `已登录，自动配置未完成：${failure.message}。可在下方选择 Key。`; }
             return view();
         }
         if (operation === 'configure') {
             const image = await key(args.image_id), text = args.text_id === args.image_id ? image : await key(args.text_id);
             const changes = { default: image, image, text }, profiles = { ...session.profiles, image: args.image_id, text: args.text_id };
-            for (const name of ['claude', 'gemini', 'grok', 'video']) {
+            const checked = new Set(configuredProfiles(session));
+            for (const name of Object.keys(nativeGroups)) {
                 const id = args[name + '_id'];
                 if (id == null) continue;
-                changes[name] = id ? await key(id) : '';
+                changes[name] = id ? await key(id, { requireJev: name === 'jev' }) : '';
+                checked.add(name);
                 if (id) profiles[name] = id; else delete profiles[name];
             }
             await vault.saveAccount(session.user.id, changes);
-            await save({ ...session, profiles });
+            await save({ ...session, profiles, native_profiles_configured: [...checked] });
             connected = true; error = '';
             return { configured: await vault.status() };
         }

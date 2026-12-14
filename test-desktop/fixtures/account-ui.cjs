@@ -13,6 +13,7 @@ if (process.env.COMFY_TEST_LEGACY_ENGLISH) {
     fs.writeFileSync(path.join(folder, 'comfy.settings.json'), JSON.stringify({ 'Comfy.Locale': 'en' }));
 }
 app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 // Keep this test independent of an installed copy running under the same user.
 app.requestSingleInstanceLock = () => true;
 const modelFixture = path.join(directory, 'comfy/custom_nodes/oneyes_test_models');
@@ -27,7 +28,8 @@ Image.new('RGB', (17, 23), 'blue').save(buffer, 'PNG')
 async def request(origin, path, key, payload=None, multipart=None):
     if path == '/models':
         assert payload is None and multipart is None
-        return {'data': [{'id':model} for model in ['gpt-6.2-sol','gpt-image-2.5','claude-opus-4-6','doubao-seedance-2.0','doubao-seedance-2.5','doubao-seedance-2.0 [480p-4k 4-15s ¥13.2/百万Token起]']]}, 1
+        models = ['deepseek-chat'] if key == 'sk-text-test-secret' else ['gpt-6.2-sol','gpt-image-2.5','claude-opus-4-6','doubao-seedance-2.0','doubao-seedance-2.5','doubao-seedance-2.0 [480p-4k 4-15s ¥13.2/百万Token起]','doubao-seedance-2.0-fast','jev-latest','grok-stt']
+        return {'data': [{'id': model} for model in models]}, 1
     assert key == 'sk-image-test-secret'
     if path.endswith('/async'):
         assert payload['model'] == 'gpt-image-2.5'
@@ -125,6 +127,7 @@ async function waitFor(window, expression) {
     throw new Error('UI did not reach: ' + expression);
 }
 app.on('browser-window-created', (_event, window) => {
+    window.webContents.setBackgroundThrottling(false);
     window.webContents.on('render-process-gone', (_event, details) => { console.error('Renderer stopped:', details.reason); app.quit(); });
     window.webContents.on('console-message', event => { if (event.level === 'error') { rendererErrors.push(event.message); console.error('Renderer:', event.message, event.sourceId, event.lineNumber); } });
     window.webContents.on('did-finish-load', async () => {
@@ -158,7 +161,7 @@ app.on('browser-window-created', (_event, window) => {
             await require('./update-download.cjs')(directory);
             assert.equal(BrowserWindow.getAllWindows().length, 1, 'Startup must open only the canvas window');
             assert.equal(await js(`Boolean(document.querySelector('[data-testid="settings-dialog"]'))`), false, 'Startup must not require a settings screen');
-            assert.deepEqual((await js(`window.oneYesDesktop.state()`)).configured, { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false });
+            assert.deepEqual((await js(`window.oneYesDesktop.state()`)).configured, { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
             await waitFor(window, `Boolean(document.querySelector('[data-testid="oneyes-account-button"]'))`);
             await waitFor(window, `Boolean(document.querySelector('link[data-oneyes-account-button]')?.sheet)`);
             await waitFor(window, `(()=>{const b=document.querySelector('[data-testid="oneyes-account-button"]');const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`);
@@ -199,7 +202,7 @@ app.on('browser-window-created', (_event, window) => {
             await waitFor(window, avatarReady);
             assert.equal(await js(`getComputedStyle(document.querySelector('.oneyes-account-avatar>i')).visibility`), 'hidden', 'Transparent avatars must not show the fallback glyph underneath');
             assert.deepEqual(await js(`['#account-avatar','.oneyes-account-avatar img'].map(selector=>{const image=document.querySelector(selector);return {fit:getComputedStyle(image).objectFit,round:getComputedStyle(image.parentElement).borderRadius}})`), [{ fit: 'cover', round: '50%' }, { fit: 'cover', round: '50%' }], 'Both account surfaces must crop rectangular avatars consistently');
-            assert.deepEqual((await js(`window.oneYesDesktop.state()`)).configured, { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false }, 'Login must configure usable keys before manual confirmation');
+            assert.deepEqual((await js(`window.oneYesDesktop.state()`)).configured, { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false }, 'Login must configure usable keys before manual confirmation');
             assert.equal(await js(`document.querySelector('#use-account-keys').textContent`), '重新应用 Key', 'Saved selections should remain available after a manual Key override');
             await js(`document.querySelector('#account-text').value='8';document.querySelector('#account-text').dispatchEvent(new Event('change'))`);
             assert.equal(await js(`document.querySelector('#use-account-keys').disabled`), false);
@@ -212,7 +215,7 @@ app.on('browser-window-created', (_event, window) => {
             await waitFor(window, `!document.querySelector('#use-account-keys').disabled`);
             assert.equal((await require('../../desktop/vault.cjs').createEncryptedStore(directory, 'vault.json').read()).text, 'sk-image-test-secret', 'Unchanged account selections can replace a manual override');
             const state = await js(`window.oneYesDesktop.state()`);
-            assert.deepEqual(state.configured, { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false });
+            assert.deepEqual(state.configured, { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
             assert.equal(state.runtime.status, 'ready', 'The real engine must start before login');
             assert.doesNotMatch(JSON.stringify(state), /test-secret/);
             assert.doesNotMatch(await js(`document.body.textContent`), /test-secret/);
@@ -293,6 +296,13 @@ app.on('browser-window-created', (_event, window) => {
             await waitFor(window, `(async()=>{const state=await window.oneYesDesktop.state();return state.account.user.id===18&&state.account.connected})()`);
             await js(`document.querySelector('#oneyes-tab-models').click()`);
             assert.equal(await js(`document.querySelector('#models').hidden`), false);
+            await waitFor(window, `document.querySelector('#model-list')?.textContent.includes('GPT 图片')`);
+            await js(`document.querySelector('#model-profile').value='text';document.querySelector('#model-profile').dispatchEvent(new Event('change'))`);
+            await waitFor(window, `document.querySelector('#model-list')?.textContent.includes('deepseek-chat')`);
+            assert.deepEqual(await js(`[...document.querySelectorAll('#model-list button span')].map(b=>b.textContent)`), ['deepseek-chat']);
+            await js(`for (const profile of ['image','video','jev']) { const select=document.querySelector('#model-profile'); select.value=profile; select.dispatchEvent(new Event('change')); }`);
+            await waitFor(window, `document.querySelector('#model-list')?.textContent.includes('JEV 决策')`);
+            assert.doesNotMatch(await js(`document.querySelector('#model-list').textContent`), /GPT 图片|图生视频|test-secret/);
             const englishReload = await js(`window.comfyAPI.app.app.graphLoadSequence`);
             await js(`window.comfyAPI.app.app.ui.settings.setSettingValueAsync('Comfy.Locale','en')`);
             await waitFor(window, `document.documentElement.lang==='en' && window.comfyAPI.app.app.graphLoadSequence>${englishReload}`);
@@ -351,6 +361,14 @@ app.on('browser-window-created', (_event, window) => {
             window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
             window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
             await waitFor(window, `!document.querySelector('.oneyes-panel')`);
+            for (const [type, expected] of [['OneYesImage', 'gpt-image-2.5'], ['OneYesImageEdit', 'gpt-image-2.5'], ['OneYesDecision', 'jev-latest']]) {
+                await js(`(()=>{const node=LiteGraph.createNode('${type}');window.pickerNode=node;node.widgets.find(w=>w.name==='选择 OneYes 模型').callback()})()`);
+                await waitFor(window, `Boolean(document.querySelector('.oneyes-models button'))`);
+                assert.deepEqual(await js(`[...document.querySelectorAll('.oneyes-models button')].map(b=>b.textContent)`), [expected]);
+                await js(`document.querySelector('.oneyes-models button').click()`);
+                assert.equal(await js(`window.pickerNode.widgets.find(w=>w.name==='model').value`), expected);
+                await waitFor(window, `!document.querySelector('.oneyes-dialog')`);
+            }
             await js(`(()=>{const node=LiteGraph.createNode('OpenAIChatNode');window.nativeModelNode=node;window.comfyAPI.app.app.graph.add(node);node.widgets.find(w=>w.name==='选择 OneYes 模型').callback()})()`);
             await waitFor(window, `Boolean([...document.querySelectorAll('.oneyes-models button')].find(b=>b.textContent==='gpt-6.2-sol'))`);
             assert.deepEqual(await js(`[...document.querySelectorAll('.oneyes-models button')].map(b=>b.textContent)`), ['gpt-6.2-sol'], 'Native text picker must exclude image and Claude models');
@@ -460,6 +478,7 @@ app.on('browser-window-created', (_event, window) => {
             app.quit();
         } catch (error) {
             console.error(error);
+            console.error('Window state:', window.getContentBounds(), await js(`[innerWidth,innerHeight,devicePixelRatio,document.visibilityState,document.hasFocus()]`));
             console.error('Native metadata:', await js(`fetch('/oneyes/native-nodes').then(async r=>({status:r.status,text:(await r.text()).slice(0,200)}))`));
             console.error(await js(`JSON.stringify({buttons:[...document.querySelectorAll('[data-testid="oneyes-account-button"]')].map(b=>({text:b.textContent,rect:b.getBoundingClientRect().toJSON()})),dialogs:[...document.querySelectorAll('[role="dialog"]')].map(e=>e.textContent.slice(0,180))})`));
             if (process.env.COMFY_UI_SCREENSHOT) fs.writeFileSync(process.env.COMFY_UI_SCREENSHOT, (await window.webContents.capturePage()).toPNG());

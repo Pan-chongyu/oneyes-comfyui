@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createRuntime } = require('./runtime.cjs');
-const { createVault, createEncryptedStore } = require('./vault.cjs');
+const { createVault, createEncryptedStore, profiles } = require('./vault.cjs');
 const { createAccount } = require('./account.cjs');
 const { createWebsiteLogin } = require('./website-login.cjs');
 const { createUpdater } = require('./updater.cjs');
@@ -132,7 +132,7 @@ else {
         handle('data', () => shell.openPath(directory));
         handle('native-confirm', options => nativeUI.confirm(options), true);
         handle('copy-text', value => { if (typeof value !== 'string') throw new Error('复制内容无效'); clipboard.writeText(value); }, true);
-        handle('models', profile => { if (!['default', 'image', 'text', 'claude', 'gemini', 'grok', 'video'].includes(profile)) throw new Error('Key 类型无效'); return localRequest('models/' + profile); }, true);
+        handle('models', profile => { if (!profiles.includes(profile)) throw new Error('Key 类型无效'); return localRequest('models/' + profile); }, true);
         handle('tasks', () => localRequest('tasks'), true);
         handle('update-check', () => updater.check(), true);
         handle('update-install', () => updater.apply(), true);

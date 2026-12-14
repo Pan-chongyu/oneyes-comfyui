@@ -23,6 +23,7 @@ module.exports = async ({ window, js, waitFor }) => {
         assert.ok(result.right <= result.safe.x + result.safe.width, 'Account controls must clear native caption buttons');
     }
     window.setSize(1440, 960);
+    await waitFor(window, `innerWidth===${window.getContentBounds().width}`);
     if (process.platform !== 'linux') {
         const entered = once(window, 'enter-full-screen');
         window.setFullScreen(true);
@@ -34,9 +35,12 @@ module.exports = async ({ window, js, waitFor }) => {
         await left;
         await waitFor(window, `document.documentElement.dataset.oneyesFullscreen==='false'`);
     }
+    window.focus(); window.webContents.focus();
+    await waitFor(window, `innerWidth===${window.getContentBounds().width} && document.visibilityState==='visible'`);
+    await js(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))`);
     const count = await js(`document.querySelectorAll('[data-testid="workflow-tab-strip"] [role="tab"]').length`);
     const point = await js(`(()=>{const r=document.querySelector('.new-blank-workflow-button').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
-    window.focus(); window.webContents.focus();
+    assert.ok(await js(`Boolean(document.elementFromPoint(${point.x},${point.y})?.closest('.new-blank-workflow-button'))`), 'New workflow button must be unobstructed after leaving fullscreen');
     window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...point });
     window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...point });
     await waitFor(window, `document.querySelectorAll('[data-testid="workflow-tab-strip"] [role="tab"]').length===${count + 1}`);

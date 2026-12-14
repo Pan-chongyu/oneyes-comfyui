@@ -8,7 +8,7 @@ import threading
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-PROFILES = ("default", "image", "text", "claude", "gemini", "grok", "video")
+PROFILES = ("default", "image", "text", "claude", "gemini", "grok", "video", "jev")
 
 def data_directory():
     return Path(os.environ.get("ONEYES_DATA_DIR", Path.home() / ".oneyes-comfyui"))

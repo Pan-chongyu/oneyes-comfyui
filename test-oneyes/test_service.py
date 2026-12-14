@@ -33,6 +33,71 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             return {"task_id": "remote-original", "status": "processing"}, 1
         return {"id": "remote-original", "status": "completed", "result": {"data": [{"b64_json": base64.b64encode(self.png).decode()}]}}, 1
 
+    async def test_manual_model_ids_reject_wrong_modality_without_requests(self):
+        self.client.request = self.reply
+        for model in ["jev-latest", "grok-tts", "doubao-seedance-2.0 [480p-4k]", "gpt-image-2.6-flare", "gemini-nano-banana-2.1", "qwen-image", "grok-voice-3.0"]:
+            with self.assertRaisesRegex(OneYesError, "不适用于文字"):
+                await self.client.text(model, "test", "", 0.5)
+        for model in ["jev-latest", "gpt-6.3-astra", "wan3.0-video", "grok-stt"]:
+            with self.assertRaisesRegex(OneYesError, "不适用于图片"):
+                await self.client.image(model, "test", "auto", "auto", 5)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.client.records(), [])
+
+    async def test_reopened_model_cache_populates_inputs_but_never_grants_permission(self):
+        self.client.request = self.reply
+        await self.client.models("image")
+        reopened = OneYesClient(self.temp.name)
+        self.assertEqual(reopened.cached_models("image"), ["example-image"])
+        reopened.vault.save({"text": "other-group"})
+        self.assertEqual(reopened.cached_models("text"), [])
+        async def revoked(origin, path, key, payload=None, multipart=None):
+            self.assertEqual(path, "/models")
+            return {"data": []}, 1
+        reopened.request = revoked
+        with self.assertRaisesRegex(OneYesError, "未提交"):
+            await reopened.image("example-image", "prompt", "auto", "auto", 42)
+        self.assertEqual(reopened.records(), [])
+        self.assertEqual(reopened.cached_models("image"), [])
+
+    async def test_catalog_miss_refreshes_once_preserving_full_id_and_profile(self):
+        self.client.vault.save({"jev": "decision-only"})
+        model = "jev-latest"
+        async def reply(origin, path, key, payload=None, multipart=None):
+            self.assertEqual(key, "decision-only")
+            self.calls.append(path)
+            if path == "/models":
+                return {"data": [] if len(self.calls) == 1 else [{"id": model}, {"id": model}, {"id": None}]}, 1
+            self.assertEqual(payload["model"], model)
+            return {"ok": True}, 1
+        self.client.request = reply
+        await self.client.models("jev")
+        await self.client.generate("jev", "/systemone", {"model": model})
+        self.assertEqual(self.calls, ["/models", "/models", "/systemone"])
+        self.assertEqual(self.client.cached_models("jev"), [model])
+
+    async def test_changed_key_during_lookup_stops_before_submission(self):
+        async def changed(origin, path, key, payload=None, multipart=None):
+            self.assertEqual(path, "/models")
+            self.client.vault.save({"text": "another-group"})
+            return {"data": [{"id": "deepseek-chat"}]}, 1
+        self.client.request = changed
+        with self.assertRaisesRegex(OneYesError, "Key 已变更"):
+            await self.client.text("deepseek-chat", "test", "", 0.7)
+        self.assertFalse(self.client.catalog)
+
+    async def test_invalid_catalog_and_unauthorized_workflows_never_submit(self):
+        for response in [None, {}, {"data": [None, {"id": "  "}]}, {"data": []}]:
+            async def denied(origin, path, key, payload=None, multipart=None):
+                self.assertEqual(path, "/models")
+                return response, 1
+            self.client.request = denied
+            with self.assertRaises(OneYesError):
+                await self.client.video({"model": "grok-imagine-video"})
+            with self.assertRaises(OneYesError):
+                await self.client.text("deepseek-chat", "test", "", 0.7)
+        self.assertEqual(self.client.records(), [])
+
     async def test_reopen_resumes_original_receipt_and_preserves_image_size(self):
         self.client.request = self.reply
         images, job = await self.client.image("example-image", "prompt", "auto", "auto", 8)
@@ -179,7 +244,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_uncertain_video_submission_is_not_replayed(self):
         async def reply(origin, path, key, payload=None, multipart=None):
             self.calls.append(path)
-            if path == "/models": return {"data": []}, 1
+            if path == "/models": return {"data": [{"id": "grok-imagine-video"}]}, 1
             raise aiohttp.ClientConnectionError("lost response")
         self.client.request = reply
         payload = {"model": "grok-imagine-video", "prompt": "private", "seed": 2}

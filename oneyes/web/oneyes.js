@@ -29,7 +29,7 @@ async function showSettings(section = 'account') {
     const panel = dialog("OneYes 设置");
     const note = document.createElement("p"); note.textContent = "Key 仅保存在本机，不写入工作流。图片与文字可使用不同分组的 Key。"; panel.append(note);
     const fields = {};
-    for (const [name, label] of [["default", "默认 Key"], ["image", "OpenAI / 图片 Key（选填）"], ["text", "文字 Key（选填）"], ["claude", "Claude Key（选填）"], ["gemini", "Gemini Key（选填）"], ["grok", "Grok 图片 Key（选填）"], ["video", "Grok 视频 Key（选填）"]]) {
+    for (const [name, label] of [["default", "默认 Key"], ["image", "OpenAI / 图片 Key（选填）"], ["text", "文字 Key（选填）"], ["claude", "Claude Key（选填）"], ["gemini", "Gemini Key（选填）"], ["grok", "Grok 图片 Key（选填）"], ["video", "Grok 视频 Key（选填）"], ["jev", "TypeSafe / JEV 决策 Key（选填）"]]) {
         const row = document.createElement("label"); row.textContent = label;
         const input = document.createElement("input"); input.type = "password"; input.autocomplete = "off"; input.placeholder = "留空保留已有 Key";
         row.append(input); panel.append(row); fields[name] = input;
@@ -53,14 +53,20 @@ async function chooseModel(node) {
     const status = document.createElement("p"); status.textContent = "正在读取当前 Key 的可用模型…"; status.setAttribute("role", "status");
     panel.append(search, status, list);
     try {
-        const native = nativeNodes[node.comfyClass];
-        const result = await request(`models/${native?.profile || (node.comfyClass === "OneYesText" ? "text" : "image")}`);
-        const models = native ? result.models.filter(model => { const value = model.toLowerCase(); return native.prefixes.some(prefix => value.startsWith(prefix)) && (!native.includes.length || native.includes.some(term => value.includes(term))) && !native.excludes.some(term => value.includes(term)); }) : result.models;
-        if (native) await app.reloadNodeDefs();
-        status.textContent = `${models.length} 个可用模型，请选择支持当前节点接口的模型`;
+        const { profile } = nativeNodes[node.comfyClass];
+        const { models } = await request(`models/${profile}?node=${encodeURIComponent(node.comfyClass)}`);
+        if (!panel.isConnected) return;
+        if (!models.length) {
+            const group = {image: 'OpenAI', text: '文字', claude: 'Claude', gemini: 'Gemini', grok: 'Grok 图片', video: 'Grok / Video', jev: 'TypeSafe / JEV'}[profile];
+            status.textContent = `没有适合此节点的模型。请在 OneYes 设置中检查 ${group} 分组的 Key。`;
+            return;
+        }
+        if (!node.comfyClass.startsWith('OneYes')) await app.reloadNodeDefs();
         const render = () => {
             list.replaceChildren();
-            for (const model of models.filter(value => value.toLowerCase().includes(search.value.toLowerCase()))) {
+            const filtered = models.filter(value => value.toLowerCase().includes(search.value.trim().toLowerCase()));
+            status.textContent = filtered.length ? `当前节点可选 ${filtered.length} 个模型` : '没有匹配的模型，请换个关键词。';
+            for (const model of filtered) {
                 const button = document.createElement("button"); button.textContent = model;
                 button.onclick = () => { const widget = node.widgets.find(item => item.name === "model"); widget.value = model; widget.callback?.(model); app.graph.setDirtyCanvas(true); panel.close(); };
                 list.append(button);
@@ -118,7 +124,7 @@ app.registerExtension({
             }, { serialize: false });
             return;
         }
-        if (!["OneYesImage", "OneYesImageEdit", "OneYesText"].includes(node.comfyClass) && !nativeNodes[node.comfyClass]) return;
+        if (!nativeNodes[node.comfyClass]) return;
         node.addWidget("button", "选择 OneYes 模型", null, () => chooseModel(node), { serialize: false });
         node.addWidget("button", "OneYes 设置", null, showSettings, { serialize: false });
     },

@@ -89,11 +89,15 @@ class NativeNode:
             models = [value for value in client.cached_models(cls.profile) if cls.supports_model(value)]
             if isinstance(item, io.DynamicCombo.Input):
                 existing = {option.key for option in item.options}
-                aliases = anthropic.CLAUDE_MODELS if cls.profile == 'claude' else gemini.GEMINI_TEXT_MODELS if cls.profile == 'gemini' else {}
                 for value in models:
                     if value in existing:
                         continue
-                    template = next((option for option in item.options if aliases.get(option.key) == value), item.options[0])
+                    if cls.profile == "gemini":
+                        template = next((option for option in item.options if gemini_model(option.key) == value), item.options[0])
+                    elif cls.profile == "claude":
+                        template = next((option for option in item.options if anthropic.CLAUDE_MODELS.get(option.key) == value), item.options[0])
+                    else:
+                        template = item.options[0]
                     item.options.append(io.DynamicCombo.Option(value, deepcopy(template.inputs)))
             elif isinstance(item, io.Combo.Input):
                 item.options = list(dict.fromkeys([*item.options, *models]))
@@ -101,8 +105,6 @@ class NativeNode:
 
 
 async def gpt_image(model, prompt, size, quality, seed, images=None, mask=None, n=1, background="opaque", complexity=None, markup=None):
-    if model not in (await client.connection("image"))["models"]:
-        raise OneYesError("当前 OpenAI Key 无此模型权限，请在节点中选择 OneYes 可用模型")
     files = references(images) if images is not None else []
     mask_file = None
     if mask is not None:
@@ -167,7 +169,7 @@ class GPTImageV3(NativeNode, openai.OpenAIGPTImageNodeV3):
 
 class ChatGPT(NativeNode, openai.OpenAIChatNode):
     model_prefixes = ("gpt-", "chatgpt-", "o1", "o3", "o4")
-    model_excludes = ("image", "tts", "transcribe", "realtime")
+    model_excludes = ("image", "tts", "transcribe", "realtime", "audio", "embedding", "video")
 
     @classmethod
     async def execute(cls, prompt, persist_context=False, model="gpt-5", images=None, files=None, advanced_options=None):
@@ -314,7 +316,7 @@ class NanoBananaV2(NativeNode, gemini.GeminiNanoBanana2V2):
 
     @classmethod
     async def execute(cls, prompt, model, seed, response_modalities, system_prompt="", temperature=1, top_p=0.95):
-        if model["model"] == "Gemini Nano Banana 2.1":
+        if gemini_model(model["model"]) == "gemini-nano-banana-2.1":
             temperature = top_p = None
         return io.NodeOutput(*await gemini_image(model["model"], prompt, model.get("images"), model.get("files"), model["aspect_ratio"], model["resolution"], response_modalities, system_prompt, model.get("thinking_level"), temperature, top_p))
 
@@ -331,7 +333,7 @@ async def gemini_text(model, prompt, seed, system, images=None, files=None, audi
 class GeminiText(NativeNode, gemini.GeminiNode):
     profile = "gemini"
     model_prefixes = ("gemini-",)
-    model_excludes = ("image", "omni", "tts")
+    model_excludes = ("image", "omni", "tts", "nano-banana", "embedding", "audio", "video")
 
     @classmethod
     async def execute(cls, prompt, model, seed, images=None, audio=None, video=None, files=None, system_prompt=""):
@@ -341,7 +343,7 @@ class GeminiText(NativeNode, gemini.GeminiNode):
 class GeminiTextV2(NativeNode, gemini.GeminiNodeV2):
     profile = "gemini"
     model_prefixes = ("gemini-",)
-    model_excludes = ("image", "omni", "tts")
+    model_excludes = ("image", "omni", "tts", "nano-banana", "embedding", "audio", "video")
 
     @classmethod
     async def execute(cls, prompt, model, seed, system_prompt=""):
@@ -355,7 +357,7 @@ class GeminiTextV2(NativeNode, gemini.GeminiNodeV2):
 class GeminiTextV3(NativeNode, gemini.GeminiNodeV3):
     profile = "gemini"
     model_prefixes = ("gemini-",)
-    model_excludes = ("image", "omni", "tts")
+    model_excludes = ("image", "omni", "tts", "nano-banana", "embedding", "audio", "video")
 
     @classmethod
     async def execute(cls, model):
@@ -423,14 +425,21 @@ class GrokVideo(NativeNode, grok.GrokVideoNode):
         return io.NodeOutput(InputImpl.VideoFromFile(str(path)))
 
 
-class ByteDanceFirstLastFrame(NativeNode, bytedance.ByteDanceFirstLastFrameNode):
+class ByteDanceVideo(NativeNode):
     profile = "video"
-    model_prefixes = ("doubao-seedance-",)
+    inline_models = ("doubao-seedance-2.0", "doubao-seedance-2.5")
+    single_frame_models = ("doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini")
+    model_prefixes = (*inline_models, *single_frame_models, "doubao-seedance-2.5-flash")
+
+    @classmethod
+    def supports_model(cls, value):
+        # The catalog may append a price label; other variants use different payloads.
+        return value.partition("[")[0].strip().lower() in cls.model_prefixes
 
     @classmethod
     def define_schema(cls):
         schema = super().define_schema()
-        schema.description = "使用 OneYes Video 分组生成首尾帧视频，原节点 ID、参数与连线保持兼容。旧模板的 seedance-1-* 不自动换成其他计费模型；请点击“选择 OneYes 模型”选择当前 Key 可用的 doubao-seedance 模型。原图不缩放，任务回执保存在本机，保留参数重新运行可取回原视频。"
+        schema.description = "使用 OneYes Video 分组生成视频。请点击“选择 OneYes 模型”选择可用的 doubao-seedance 模型，旧模板的模型不会自动替换。保留参数和种子重新运行可取回原视频。"
         model = next(item for item in schema.inputs if item.id == "model")
         models = [value for value in client.cached_models(cls.profile) if cls.supports_model(value)]
         model.options = list(dict.fromkeys([*model.options, "doubao-seedance-2.0"]))
@@ -438,26 +447,79 @@ class ByteDanceFirstLastFrame(NativeNode, bytedance.ByteDanceFirstLastFrameNode)
         for item in schema.inputs:
             if item.id == "camera_fixed":
                 item.tooltip = "通过提示词要求镜头固定；当前模型不接受独立 camera_fixed 参数，实际效果由模型决定。"
+            elif item.id == "resolution":
+                item.options = [*item.options, "4k"]
+                item.tooltip = "2.0 最高 4K，2.5 最高 1080p，Fast、Mini 和 Flash 最高 720p。"
+            elif item.id == "duration":
+                item.max = 30
+                item.tooltip = "2.0 系列 4–15 秒，2.5 系列 4–30 秒。"
+            elif item.id == "seed":
+                item.tooltip = "保持参数和种子不变可取回原任务。Fast、Mini 和 Flash 的种子仅用于本机任务去重。"
+            elif item.id == "watermark":
+                item.tooltip = "仅 2.0 和 2.5 标准版支持设置水印。"
+            elif item.id == "generate_audio":
+                item.tooltip = "请求同时生成音频。"
         return schema
 
     @classmethod
-    async def execute(cls, model, prompt, first_frame, last_frame, resolution, aspect_ratio, duration, seed=0, camera_fixed=False, watermark=False, generate_audio=False):
-        if not cls.supports_model(model) or model not in (await client.connection("video"))["models"]:
-            raise OneYesError("当前 OneYes Video Key 未提供此首尾帧模型，请点击节点的“选择 OneYes 模型”选择可用的 doubao-seedance 模型；原设置已保留，未提交生成")
-        frames = []
-        for label, tensor in (("首帧", first_frame), ("尾帧", last_frame)):
-            files = references(tensor)
-            if len(files) != 1:
-                raise OneYesError(f"{label}需要一张图片，请从图片批次中选择对应的一帧；未提交生成")
-            frames.append("data:image/png;base64," + base64.b64encode(files[0]).decode())
+    async def _generate(cls, model, prompt, resolution, aspect_ratio, duration, seed, camera_fixed, watermark, generate_audio, *frames):
+        if not cls.supports_model(model):
+            raise OneYesError("请点击“选择 OneYes 模型”选择 Video 分组可用的 doubao-seedance-2.0 或 2.5 模型；原设置已保留，未提交生成")
+        base = model.partition("[")[0].strip().lower()
+        max_duration = 30 if base.startswith("doubao-seedance-2.5") else 15
+        if not 4 <= duration <= max_duration:
+            raise OneYesError(f"此模型支持 4–{max_duration} 秒，请调整时长；未提交生成")
+        if frames and base.startswith("doubao-seedance-2.5") and aspect_ratio != "adaptive":
+            raise OneYesError("Seedance 2.5 的画面比例跟随首帧，请选择自动比例（adaptive）；未提交生成")
+        if base in cls.single_frame_models and aspect_ratio == "adaptive":
+            raise OneYesError("Fast 和 Mini 需要指定画面比例，请选择 16:9、9:16 等固定比例；未提交生成")
+        inline = base in cls.inline_models
+        if not inline and resolution not in ("480p", "720p"):
+            raise OneYesError("Fast、Mini 和 Flash 支持 480p、720p，请调整分辨率；未提交生成")
+        if base == "doubao-seedance-2.5" and resolution == "4k":
+            raise OneYesError("Seedance 2.5 最高支持 1080p，请调整分辨率；未提交生成")
+        if not inline and watermark:
+            raise OneYesError("Fast、Mini 和 Flash 不支持设置水印，请关闭“添加水印”；未提交生成")
         payload = {
             "model": model, "prompt": prompt + ("\n镜头固定，保持机位不移动。" if camera_fixed else ""),
-            "first_frame": frames[0], "last_frame": frames[1], "resolution": resolution,
-            "ratio": aspect_ratio, "duration": duration, "seed": seed,
-            "watermark": watermark, "generate_audio": generate_audio,
+            "resolution": resolution, "ratio": aspect_ratio, "duration": duration, "generate_audio": generate_audio,
         }
-        path = await client.video(payload, interrupt, endpoint="/videos")
+        files = {}
+        for index, tensor in enumerate(frames):
+            images = references(tensor)
+            if len(images) != 1:
+                label = "首帧" if index == 0 else "尾帧"
+                raise OneYesError(f"{label}需要一张图片，请从图片批次中选择对应的一帧；未提交生成")
+            files["first_frame" if index == 0 else "last_frame"] = images[0]
+        if inline:
+            payload.update(seed=seed, watermark=watermark)
+            for field, data in files.items():
+                payload[field] = "data:image/png;base64," + base64.b64encode(data).decode()
+            path = await client.video(payload, interrupt, endpoint="/videos")
+        else:
+            payload["output_format"] = "mp4"
+            path = await client.video(payload, interrupt, endpoint="/videos", frames=files, local_seed=seed)
         return io.NodeOutput(InputImpl.VideoFromFile(str(path)))
+
+
+class ByteDanceTextToVideo(ByteDanceVideo, bytedance.ByteDanceTextToVideoNode):
+    @classmethod
+    async def execute(cls, model, prompt, resolution, aspect_ratio, duration, seed=0, camera_fixed=False, watermark=False, generate_audio=False):
+        return await cls._generate(model, prompt, resolution, aspect_ratio, duration, seed, camera_fixed, watermark, generate_audio)
+
+
+class ByteDanceImageToVideo(ByteDanceVideo, bytedance.ByteDanceImageToVideoNode):
+    @classmethod
+    async def execute(cls, model, prompt, image, resolution, aspect_ratio, duration, seed=0, camera_fixed=False, watermark=False, generate_audio=False):
+        return await cls._generate(model, prompt, resolution, aspect_ratio, duration, seed, camera_fixed, watermark, generate_audio, image)
+
+
+class ByteDanceFirstLastFrame(ByteDanceVideo, bytedance.ByteDanceFirstLastFrameNode):
+    model_prefixes = (*ByteDanceVideo.inline_models, "doubao-seedance-2.5-flash")
+
+    @classmethod
+    async def execute(cls, model, prompt, first_frame, last_frame, resolution, aspect_ratio, duration, seed=0, camera_fixed=False, watermark=False, generate_audio=False):
+        return await cls._generate(model, prompt, resolution, aspect_ratio, duration, seed, camera_fixed, watermark, generate_audio, first_frame, last_frame)
 
 
 def input_file(file, suffixes):
@@ -480,4 +542,4 @@ class GeminiFiles(gemini.GeminiInputFiles):
         return io.NodeOutput([cls.create_file_part(input_file(file, (".txt", ".pdf"))), *(GEMINI_INPUT_FILES or [])])
 
 
-NATIVE_NODES = [GPTImage, GPTImageV2, GPTImageV3, ChatGPT, OpenAIFiles, openai.OpenAIChatConfig, Claude, GeminiText, GeminiTextV2, GeminiTextV3, GeminiFiles, GeminiImage, GeminiImage2, NanoBanana, NanoBananaV2, GrokImage, GrokImageEdit, GrokImageEditV2, GrokVideo, ByteDanceFirstLastFrame]
+NATIVE_NODES = [GPTImage, GPTImageV2, GPTImageV3, ChatGPT, OpenAIFiles, openai.OpenAIChatConfig, Claude, GeminiText, GeminiTextV2, GeminiTextV3, GeminiFiles, GeminiImage, GeminiImage2, NanoBanana, NanoBananaV2, GrokImage, GrokImageEdit, GrokImageEditV2, GrokVideo, ByteDanceTextToVideo, ByteDanceImageToVideo, ByteDanceFirstLastFrame]
