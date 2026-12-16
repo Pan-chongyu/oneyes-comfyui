@@ -7,6 +7,7 @@ const nativeGroups = {
     gemini: group => /^(gemini|google)$/i.test(group.platform),
     grok: group => /^grok$/i.test(group.platform) && !/^(video|audio|音频)$/i.test(group.name),
     video: group => /^grok$/i.test(group.platform) && /^video$/i.test(group.name),
+    audio: group => /^grok$/i.test(group.platform) && /^(audio|音频)$/i.test(group.name),
     jev: group => /^typesafe$/i.test(group.platform) && /^jev$/i.test(group.name),
 };
 

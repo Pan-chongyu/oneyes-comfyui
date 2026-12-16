@@ -29,7 +29,7 @@ async function showSettings(section = 'account') {
     const panel = dialog("OneYes 设置");
     const note = document.createElement("p"); note.textContent = "Key 仅保存在本机，不写入工作流。图片与文字可使用不同分组的 Key。"; panel.append(note);
     const fields = {};
-    for (const [name, label] of [["default", "默认 Key"], ["image", "OpenAI / 图片 Key（选填）"], ["text", "文字 Key（选填）"], ["claude", "Claude Key（选填）"], ["gemini", "Gemini Key（选填）"], ["grok", "Grok 图片 Key（选填）"], ["video", "Grok 视频 Key（选填）"], ["jev", "TypeSafe / JEV 决策 Key（选填）"]]) {
+    for (const [name, label] of [["default", "默认 Key"], ["image", "OpenAI / 图片 Key（选填）"], ["text", "文字 Key（选填）"], ["claude", "Claude Key（选填）"], ["gemini", "Gemini Key（选填）"], ["grok", "Grok 图片 Key（选填）"], ["video", "Grok 视频 Key（选填）"], ["audio", "Grok 音频 Key（选填）"], ["jev", "TypeSafe / JEV 决策 Key（选填）"]]) {
         const row = document.createElement("label"); row.textContent = label;
         const input = document.createElement("input"); input.type = "password"; input.autocomplete = "off"; input.placeholder = "留空保留已有 Key";
         row.append(input); panel.append(row); fields[name] = input;
@@ -113,6 +113,11 @@ app.registerExtension({
         } else app.ui.settings.addSetting({id:"OneYes.Settings", name:"OneYes API Key", type: () => { const button = document.createElement("button"); button.textContent="打开 OneYes 设置"; button.onclick=showSettings; return button; }});
     },
     nodeCreated(node) {
+        if (node.comfyClass === 'OneYesInterpreter') {
+            const open = () => import('./interpreter.js').then(module => module.openInterpreter(node, dialog, request, api));
+            node.addWidget('button', '打开同传控制台', null, open, { serialize: false });
+            node.onExecuted = open;
+        }
         if (nativeNodes[node.comfyClass]?.unavailable) {
             node.addWidget("button", "OneYes 暂未接入 · 查看原因", null, () => {
                 if (window.oneYesDesktop) return window.oneYesDesktop.confirm({ type: 'info', title: 'ElevenLabs 接口暂不可用', message: nativeNodes[node.comfyClass].unavailable, itemList: [], confirmLabel: '知道了', cancelLabel: '关闭' });

@@ -13,6 +13,8 @@ if (process.env.COMFY_TEST_LEGACY_ENGLISH) {
     fs.writeFileSync(path.join(folder, 'comfy.settings.json'), JSON.stringify({ 'Comfy.Locale': 'en' }));
 }
 app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+app.commandLine.appendSwitch('mute-audio');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 // Keep this test independent of an installed copy running under the same user.
 app.requestSingleInstanceLock = () => true;
@@ -156,12 +158,31 @@ app.on('browser-window-created', (_event, window) => {
             assert.doesNotMatch(await js(`document.body.textContent`), /Unsaved Workflow|Untitled|g\.untitled/);
             assert.deepEqual(Menu.getApplicationMenu().items.slice(1).map(item => item.label), ['编辑', '视图', '窗口']);
             assert.equal(Menu.getApplicationMenu().items[1].submenu.items.find(item => item.role === 'copy').label, '复制');
+            await js(`(async()=>{
+                const node = LiteGraph.createNode('OneYesInterpreter');
+                node.widgets.find(w => w.name==='打开同传控制台').callback();
+            })()`);
+            await waitFor(window, `document.querySelectorAll('.oy-live article').length===2 && !!document.querySelector('.oy-live [data-add]').onclick`);
+            await js(`document.querySelector('.oy-live [data-add]').click()`);
+            assert.equal(await js(`document.querySelectorAll('.oy-live article').length`), 3);
+            await js(`document.querySelector('.oy-live [data-remove]').click()`);
+            await js(`document.querySelector('.oy-live [data-refresh]').onclick()`);
+            await waitFor(window, `!document.querySelector('.oy-live [data-refresh]').disabled`);
+            assert.match(await js(`document.querySelector('.oy-live [role=status]').textContent`), /设备已刷新/);
+            await js(`(async()=>{
+                const ctx = new AudioContext({sampleRate:16000});
+                await ctx.audioWorklet.addModule('/extensions/oneyes/speech-processor.mjs');
+                const worklet = new AudioWorkletNode(ctx,'oneyes-speech',{numberOfOutputs:0});
+                worklet.disconnect();
+                await ctx.close();
+                document.querySelector('.oy-live').close();
+            })()`);
             await require('./window-chrome.cjs')({ window, js, waitFor });
             await require('./native-ui.cjs')({ window, directory, js, waitFor });
             await require('./update-download.cjs')(directory);
             assert.equal(BrowserWindow.getAllWindows().length, 1, 'Startup must open only the canvas window');
             assert.equal(await js(`Boolean(document.querySelector('[data-testid="settings-dialog"]'))`), false, 'Startup must not require a settings screen');
-            assert.deepEqual((await js(`window.oneYesDesktop.state()`)).configured, { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
+            assert.deepEqual((await js(`window.oneYesDesktop.state()`)).configured, { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
             await waitFor(window, `Boolean(document.querySelector('[data-testid="oneyes-account-button"]'))`);
             await waitFor(window, `Boolean(document.querySelector('link[data-oneyes-account-button]')?.sheet)`);
             await waitFor(window, `(()=>{const b=document.querySelector('[data-testid="oneyes-account-button"]');const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`);
@@ -202,7 +223,7 @@ app.on('browser-window-created', (_event, window) => {
             await waitFor(window, avatarReady);
             assert.equal(await js(`getComputedStyle(document.querySelector('.oneyes-account-avatar>i')).visibility`), 'hidden', 'Transparent avatars must not show the fallback glyph underneath');
             assert.deepEqual(await js(`['#account-avatar','.oneyes-account-avatar img'].map(selector=>{const image=document.querySelector(selector);return {fit:getComputedStyle(image).objectFit,round:getComputedStyle(image.parentElement).borderRadius}})`), [{ fit: 'cover', round: '50%' }, { fit: 'cover', round: '50%' }], 'Both account surfaces must crop rectangular avatars consistently');
-            assert.deepEqual((await js(`window.oneYesDesktop.state()`)).configured, { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false }, 'Login must configure usable keys before manual confirmation');
+            assert.deepEqual((await js(`window.oneYesDesktop.state()`)).configured, { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false }, 'Login must configure usable keys before manual confirmation');
             assert.equal(await js(`document.querySelector('#use-account-keys').textContent`), '重新应用 Key', 'Saved selections should remain available after a manual Key override');
             await js(`document.querySelector('#account-text').value='8';document.querySelector('#account-text').dispatchEvent(new Event('change'))`);
             assert.equal(await js(`document.querySelector('#use-account-keys').disabled`), false);
@@ -215,7 +236,7 @@ app.on('browser-window-created', (_event, window) => {
             await waitFor(window, `!document.querySelector('#use-account-keys').disabled`);
             assert.equal((await require('../../desktop/vault.cjs').createEncryptedStore(directory, 'vault.json').read()).text, 'sk-image-test-secret', 'Unchanged account selections can replace a manual override');
             const state = await js(`window.oneYesDesktop.state()`);
-            assert.deepEqual(state.configured, { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
+            assert.deepEqual(state.configured, { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
             assert.equal(state.runtime.status, 'ready', 'The real engine must start before login');
             assert.doesNotMatch(JSON.stringify(state), /test-secret/);
             assert.doesNotMatch(await js(`document.body.textContent`), /test-secret/);

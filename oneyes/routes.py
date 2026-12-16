@@ -8,6 +8,7 @@ from server import PromptServer
 
 from .service import OneYesClient, OneYesError, model_kind
 from .storage import PROFILES
+from .interpreter import register_interpreter
 
 
 client = OneYesClient()
@@ -24,6 +25,9 @@ def authorize(request):
     token = os.environ.get("ONEYES_LOCAL_TOKEN")
     if token and not hmac.compare_digest(request.headers.get("X-OneYes-Session", ""), token):
         raise web.HTTPForbidden()
+
+
+register_interpreter(PromptServer.instance.routes, client, authorize)
 
 
 @PromptServer.instance.routes.get("/oneyes/settings")
@@ -53,6 +57,7 @@ def model_nodes():
     nodes.update({
         "OneYesImage": ("image", GPTImage.supports_model),
         "OneYesImageEdit": ("image", GPTImage.supports_model),
+        "OneYesInterpreter": ("text", lambda value: model_kind(value) == "chat"),
         "OneYesText": ("text", lambda value: model_kind(value) == "chat"),
         "OneYesDecision": ("jev", lambda value: model_kind(value) == "decision"),
     })
@@ -77,6 +82,10 @@ async def models(request):
         else:
             # Keep the complete upstream inventory, including models with no local adapter.
             supported = {model: [name for name, (role, matches) in nodes.items() if (profile == "default" or role == profile) and matches(model)] for model in result["models"]}
+            if profile in ("audio", "default"):
+                for name in ("grok-stt", "grok-tts"):
+                    if name in supported:
+                        supported[name].append("OneYesInterpreter")
             result = {**result, "nodes": supported}
         return web.json_response(result, headers={"Cache-Control": "no-store"})
     except (OneYesError, ValueError) as error:

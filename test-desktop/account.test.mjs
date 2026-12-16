@@ -94,7 +94,7 @@ test('direct login, safe catalog, selected keys and encrypted restart/refresh', 
     assert.deepEqual(catalog.groups, [{ id: 5, name: 'SVIP', platform: 'OpenAI' }]);
     assert.doesNotMatch(JSON.stringify(catalog), /never-render|private|secret/);
     await f.account.call('configure', { account_id: user.id, image_id: key.id, text_id: key.id });
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
     assert.equal(f.requests.filter(r => r.pathname === '/keys/8').length, 1);
     for (const file of ['account.json', 'vault.json']) assert.doesNotMatch(await readFile(path.join(f.directory, file), 'utf8'), /secret|creator@example|sk-never/);
     assert.ok(!(await readFile(path.join(f.directory, 'account.json'), 'utf8')).includes(avatar), 'Avatar data must be encrypted with the cached identity');
@@ -103,11 +103,11 @@ test('direct login, safe catalog, selected keys and encrypted restart/refresh', 
     assert.equal((await restored.call('restore')).connected, true);
     assert.equal(restored.state().user.avatar_url, avatar);
     assert.equal((await f.store.read()).refresh_token, 'rotated-refresh-1');
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
     assert.ok(f.requests.every(r => r.url.startsWith('https://oneyes.ai/api/v1/')));
     await f.vault.save({ text: 'manual-secret' });
     await restored.call('logout');
-    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: true, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
     assert.equal((await createAccount(f.dependencies).call('restore')).user, null);
 });
 
@@ -150,14 +150,14 @@ test('first connection configures image and text without exposing keys; manual c
     await f.login();
     const state = await f.account.call('auto-configure', { account_id: user.id });
     assert.deepEqual(state.profiles, { image: 8, text: 8 });
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
     assert.doesNotMatch(JSON.stringify(state), /never-render|secret/);
     const count = f.requests.length;
     await f.vault.save({ default: 'manual-key' });
     await f.account.call('auto-configure', { account_id: user.id });
     assert.equal(f.requests.length, count, 'A configured account must not fetch or rewrite keys on every launch');
     await f.account.call('logout');
-    assert.deepEqual(await f.vault.status(), { default: true, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
 });
 
 test('empty direct account creates one workflow key; desktop reuse stays read-only', async t => {
@@ -173,7 +173,7 @@ test('empty direct account creates one workflow key; desktop reuse stays read-on
     } });
     await f.login();
     await f.account.call('auto-configure', { account_id: user.id });
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
     await f.account.call('auto-configure', { account_id: user.id });
     assert.equal(writes, 1);
     const unavailable = await fixture(t, { broker: async operation => {
@@ -186,7 +186,7 @@ test('empty direct account creates one workflow key; desktop reuse stays read-on
     const state = await unavailable.account.call('auto-configure', { account_id: user.id });
     assert.equal(state.connected, true);
     assert.match(state.error, /暂无可用/);
-    assert.deepEqual(await unavailable.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await unavailable.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
 });
 
 test('official verification requirements are respected before password submission', async t => {
@@ -216,7 +216,7 @@ test('automatic profiles respect platform boundaries and normalize group labels 
     } });
     await f.account.call('reuse');
     const state = await f.account.call('auto-configure', { account_id: user.id });
-    assert.deepEqual(state.profiles, { image: 21, text: 24, video: 22 });
+    assert.deepEqual(state.profiles, { image: 21, text: 24, video: 22, audio: 25 });
     const catalog = await f.account.call('catalog', { account_id: user.id });
     assert.deepEqual(catalog.groups[2], { id: 12, name: 'Video', platform: 'Grok' });
     assert.deepEqual(catalog.keys.at(-1).group, { id: 14, name: 'DeepSeek', platform: 'DeepSeek' });
@@ -235,7 +235,7 @@ test('a group change during automatic selection does not silently save a differe
     const state = await f.account.call('auto-configure', { account_id: user.id });
     assert.match(state.error, /分组已变化/);
     assert.equal(state.profiles, undefined);
-    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: true, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: true, jev: false, audio: false });
 });
 
 test('explicit default profiles survive restart even when initial automatic setup did not finish', async t => {
@@ -336,7 +336,7 @@ test('native providers select separate platform keys and Video never uses the Gr
     assert.equal(f.requests.length, count);
     await f.vault.save({ gemini: 'manual-gemini-secret' });
     await f.account.call('logout');
-    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: true, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: true, grok: false, video: false, jev: false, audio: false });
 });
 
 test('desktop reuse pins identity and never copies account tokens or creates Canvas keys', async t => {
@@ -358,7 +358,7 @@ test('desktop reuse pins identity and never copies account tokens or creates Can
     const stale = await f.account.call('restore');
     assert.equal(stale.connected, false);
     assert.match(stale.error, /账号已切换/);
-    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
     assert.equal((await f.account.call('reuse')).user.id, 18);
     await f.account.call('logout');
     assert.equal(active.id, 18);
@@ -374,10 +374,10 @@ test('offline restore keeps cached identity and existing keys for original workf
     assert.equal(state.user.id, user.id);
     assert.equal(state.connected, false);
     assert.equal(state.user.avatar_url, avatar, 'Offline restart must keep the last account avatar');
-    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: true, image: true, text: true, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
     const expired = createAccount({ ...f.dependencies, fetcher: async () => json({}, 401) });
     assert.equal((await expired.call('restore')).user, null);
-    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await f.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
 });
 
 test('reads can fall back, writes with uncertain results are not replayed', async t => {
@@ -404,7 +404,7 @@ test('new Key reuses existing name/group, rejects inactive keys and unknown grou
     const blocked = await fixture(t, { broker: async operation => operation === 'profile' ? user : operation === 'key' ? { ...key, status: 'disabled' } : null });
     await blocked.account.call('reuse');
     await assert.rejects(blocked.account.call('configure', { account_id: user.id, image_id: 8, text_id: 8 }), /停用/);
-    assert.deepEqual(await blocked.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false });
+    assert.deepEqual(await blocked.vault.status(), { default: false, image: false, text: false, claude: false, gemini: false, grok: false, video: false, jev: false, audio: false });
 });
 
 test('new Key uses only an available group and a fixed ComfyUI name', async t => {

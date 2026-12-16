@@ -98,9 +98,27 @@ class OneYesDecision(io.ComfyNode):
         return io.NodeOutput(*await decide(client, model, state, instructions, mode, criteria))
 
 
+class OneYesInterpreter(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="OneYesInterpreter", display_name="OneYes 麦克风多语同传", category="OneYes/音频",
+            is_output_node=True, not_idempotent=True,
+            description="运行后在控制台选择麦克风和各语言声卡，点击开始才会采集并发送音频。",
+            inputs=[
+                io.String.Input("model", display_name="翻译模型", default="gpt-5.6-sol"),
+                io.String.Input("languages", display_name="目标语言", default="英语,日语", tooltip="以逗号分隔，可在同传控制台选择"),
+            ], outputs=[],
+        )
+
+    @classmethod
+    async def execute(cls, model, languages):
+        return io.NodeOutput(ui={"interpreter": [{"model": model, "languages": languages}]})
+
+
 class OneYesExtension(ComfyExtension):
     async def get_node_list(self):
-        return [OneYesImage, OneYesImageEdit, OneYesRecoverImage, OneYesText, OneYesDecision, *NATIVE_NODES, *ELEVENLABS_NODES]
+        return [OneYesImage, OneYesImageEdit, OneYesRecoverImage, OneYesText, OneYesDecision, OneYesInterpreter, *NATIVE_NODES, *ELEVENLABS_NODES]
 
 
 async def comfy_entrypoint():

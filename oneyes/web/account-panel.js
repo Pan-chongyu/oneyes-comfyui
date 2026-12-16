@@ -10,7 +10,7 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
     root.innerHTML = template;
     const { section: initialSection } = await import('/oneyes-native.js');
     const $ = id => root.querySelector('#' + id);
-    const profiles = ['default', 'image', 'text', 'claude', 'gemini', 'grok', 'video', 'jev'];
+    const profiles = ['default', 'image', 'text', 'claude', 'gemini', 'grok', 'video', 'jev', 'audio'];
     let current, modelCatalog, modelRequest = 0, accountBusy = false, catalogFor = '', twoFactor = false;
     let avatarIdentity = '';
     const avatar = $('account-avatar'), avatarFallback = $('account-avatar-fallback');
@@ -124,6 +124,7 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
         const groupFor = key => data.groups.find(group => group.id === key.group_id) || key.group || {};
         function platformScore(key, role) {
             const group = groupFor(key), platform = group.platform?.toLowerCase(), name = group.name?.trim().toLowerCase();
+            if (role === 'audio') return platform === 'grok' && /^(audio|音频)$/.test(name) ? 30 : 0;
             if (role === 'video') return platform === 'grok' && name === 'video' ? 30 : 0;
             if (role === 'grok') return platform === 'grok' && !/^(video|audio|音频)$/.test(name) ? 30 : 0;
             if (role === 'jev') return platform === 'typesafe' && name === 'jev' ? 30 : 0;
@@ -187,7 +188,7 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
         const key = await bridge.account('create-key', { account_id: current.account.user.id, group_id: Number($('new-key-group').value) });
         await loadCatalog(key.id); message('Key 已准备好，请确认用途并点击“应用所选 Key”。');
     });
-    for (const id of ['account-image', 'account-text', 'account-claude', 'account-gemini', 'account-grok', 'account-video', 'account-jev', 'new-key-group']) $(id).onchange = () => renderAccount(current.account);
+    for (const id of ['account-image', 'account-text', 'account-claude', 'account-gemini', 'account-grok', 'account-video', 'account-jev', 'account-audio', 'new-key-group']) $(id).onchange = () => renderAccount(current.account);
     $('key-form').addEventListener('submit', async event => {
         event.preventDefault(); const button = event.submitter; button.disabled = true;
         try {
@@ -228,7 +229,7 @@ export async function mountAccountPanel(root, bridge = window.oneYesDesktop) {
         if (name.startsWith('GeminiNode')) return 'Gemini 文字';
         if (name.startsWith('GrokImageEdit')) return 'Grok 编辑';
         return ({
-            OneYesImage: '文生图', OneYesImageEdit: '参考图编辑', OneYesText: '文字生成', OneYesDecision: 'JEV 决策',
+            OneYesImage: '文生图', OneYesImageEdit: '参考图编辑', OneYesText: '文字生成', OneYesInterpreter: '麦克风多语同传', OneYesDecision: 'JEV 决策',
             OpenAIChatNode: 'ChatGPT', ClaudeNode: 'Claude', GrokVideoNode: 'Grok 视频', GrokImageNode: 'Grok 图片',
             ByteDanceTextToVideoNode: '文生视频', ByteDanceImageToVideoNode: '图生视频', ByteDanceFirstLastFrameNode: '首尾帧',
         })[name] || name;

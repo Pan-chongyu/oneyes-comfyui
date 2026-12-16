@@ -69,7 +69,12 @@ try {
     assert.match(await fetch(origin + '/oneyes-native.js').then(r => r.text()), /useSettingsDialog/);
     assert.equal((await fetch(origin + '/extensions/oneyes/account-panel.html')).status, 200);
     const nodes = await fetch(origin + '/object_info').then(r => r.json());
-    for (const name of ['OneYesImage', 'OneYesImageEdit', 'OneYesRecoverImage', 'OneYesText', 'OneYesDecision', 'KSampler', 'SaveImage', 'LoadImage', 'ByteDanceFirstLastFrameNode', 'ElevenLabsVoiceSelector', 'ElevenLabsTextToSpeech', 'ElevenLabsInstantVoiceClone']) assert.ok(nodes[name], `Missing actual ComfyUI node ${name}`);
+    for (const name of ['OneYesImage', 'OneYesImageEdit', 'OneYesRecoverImage', 'OneYesText', 'OneYesDecision', 'OneYesInterpreter', 'KSampler', 'SaveImage', 'LoadImage', 'ByteDanceFirstLastFrameNode', 'ElevenLabsVoiceSelector', 'ElevenLabsTextToSpeech', 'ElevenLabsInstantVoiceClone']) assert.ok(nodes[name], `Missing actual ComfyUI node ${name}`);
+    const templates = await fetch(origin + '/api/workflow_templates').then(r => r.json());
+    assert.ok(templates.oneyes.includes('麦克风多语同传'));
+    const interpreter = await fetch(origin + '/api/workflow_templates/oneyes/麦克风多语同传.json').then(r => r.json());
+    assert.equal(interpreter.nodes[0].type, 'OneYesInterpreter');
+    assert.equal((await fetch(origin + '/oneyes/interpreter')).status, 403);
     const denied = await fetch(origin + '/oneyes/settings'); assert.equal(denied.status, 403);
     const headers = { 'X-OneYes-Session': runtime.token() };
     const status = await fetch(origin + '/oneyes/settings', { headers }).then(r => r.json()); assert.equal(status.configured.default, false);
@@ -108,6 +113,8 @@ try {
     await execute({ 1: { class_type: 'OpenAIChatNode', inputs: { model: 'gpt-6.1-sol', prompt: 'native workflow', persist_context: false } }, 2: { class_type: 'PreviewAny', inputs: { source: ['1', 0] } } });
     await execute({ 1: { class_type: 'ClaudeNode', inputs: { prompt: 'native workflow', model: 'Opus 4.6', 'model.max_tokens': 5000, 'model.reasoning_effort': 'off', 'model.temperature': 1, seed: 2, system_prompt: '' } }, 2: { class_type: 'PreviewAny', inputs: { source: ['1', 0] } } });
     await execute({ 1: { class_type: 'OneYesDecision', inputs: { model: 'jev-latest', state: '方案', instructions: '可交付吗', mode: '是非判断', criteria: '' } }, 2: { class_type: 'PreviewAny', inputs: { source: ['1', 0] } } });
+    const [model, languages] = interpreter.nodes[0].widgets_values;
+    await execute({ 1: { class_type: 'OneYesInterpreter', inputs: { model, languages } } });
     const unavailable = await execute({ 1: { class_type: 'ElevenLabsVoiceSelector', inputs: { voice: 'Roger (male, american)' } }, 2: { class_type: 'ElevenLabsTextToSpeech', inputs: { voice: ['1', 0], text: 'test', stability: .5, apply_text_normalization: 'auto', model: 'eleven_multilingual_v2', 'model.speed': 1, 'model.similarity_boost': .75, 'model.use_speaker_boost': false, 'model.style': 0, language_code: '', seed: 1, output_format: 'mp3_44100_192' } }, 3: { class_type: 'PreviewAny', inputs: { source: ['2', 0] } } }, 'error');
     assert.match(JSON.stringify(unavailable.status.messages), /OneYes 当前尚未接入 ElevenLabs/);
     const native = await fetch(origin + '/oneyes-test/native');

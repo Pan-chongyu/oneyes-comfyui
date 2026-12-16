@@ -1,0 +1,235 @@
+import { channel, outputContext, waveFile } from './interpret-audio.mjs';
+
+let current;
+
+export async function openInterpreter(node, dialog, request, api) {
+    if (current?.open) return current.focus();
+    const panel = current = dialog('麦克风多语同传');
+    panel.classList.add('oy-live');
+    const model = node.widgets.find(w => w.name === 'model').value;
+    const targets = node.widgets.find(w => w.name === 'languages');
+    const body = document.createElement('div');
+    panel.append(body);
+    body.innerHTML = `<style>
+        .oy-live.oneyes-dialog{width:min(660px,94vw);max-height:88vh;overflow:auto;font-size:13px}
+        .oy-live section{display:flex;align-items:center;gap:8px;margin:10px 0}
+        .oy-live select,.oy-live button{background:var(--comfy-input-bg,#34343a);color:inherit;padding:8px 10px;border:1px solid #8884;border-radius:7px;max-width:100%;min-width:0}
+        .oy-live button:hover:not(:disabled){border-color:#479dea}
+        .oy-live button:disabled{opacity:.55;cursor:default}
+        .oy-live select:last-of-type,.oy-live strong,.oy-live meter{flex:1;min-width:0}
+        .oy-live article{border-top:1px solid #8883;padding:4px 0}
+        .oy-live output{display:block;overflow-wrap:anywhere;line-height:1.6;user-select:text}
+        .oy-live small{display:block;opacity:.76;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+        .oy-live [data-start]{background:#1476d4;color:white;font-weight:600;padding:10px 22px}
+        .oy-live [data-start].running{background:#b73d46}
+        .oy-live .notice{color:var(--error-text,#ef995c)}
+        .oy-live footer{border-top:1px solid #8883;margin-top:14px;padding-top:6px}
+        .oy-live input[type=range]{width:110px;margin:0;padding:0}
+        @media(max-width:530px){.oy-live section{flex-wrap:wrap}.oy-live article select:last-of-type{flex-basis:100%;order:3}}
+    </style>
+    <small data-model></small>
+    <section><select aria-label="麦克风" data-input><option value="">系统默认麦克风</option></select>
+    <button data-refresh>授权并刷新设备</button></section>
+    <section>输入电平 <meter min="0" max="1" value="0"></meter> 拾音门限
+    <input type="range" aria-label="拾音门限" min="2" max="80" value="14"></section>
+    <output data-source></output>
+    <section><strong>译音输出</strong><button data-add>＋ 添加语言</button></section>
+    <div data-rows></div>
+    <small data-warning class="notice"></small>
+    <footer><small>开始后将语音分句发送至 OneYes，识别、翻译与合成按用量计费。建议佩戴耳机。</small>
+    <section><strong role="status">正在读取语言…</strong><button data-start disabled>开始同传</button></section></footer>`;
+    const find = selector => body.querySelector(selector);
+    const mic = find('[data-input]'), refresh = find('[data-refresh]'), add = find('[data-add]');
+    const status = find('[role=status]'), start = find('[data-start]'), rows = find('[data-rows]');
+    const meter = find('meter'), threshold = find('input'), devices = navigator.mediaDevices;
+    find('[data-model]').textContent = '自动识别语种  ·  ' + model;
+    const rowsList = () => [...rows.children];
+    const output = row => row.querySelector('[data-output]');
+    const language = row => row.querySelector('[data-language]').value;
+    let supported, hardware = [], active, processor, refreshing = false;
+    const lifetime = new AbortController();
+    const problem = error => ({
+        NotAllowedError: '请在系统隐私设置中允许麦克风和音频设备访问',
+        NotFoundError: '未找到选定的音频设备，请刷新并重新选择',
+        NotReadableError: '设备无法打开，请检查是否被独占',
+        OverconstrainedError: '设备已断开，请重新选择',
+    })[error.name] || error.message;
+
+    function update() {
+        const list = rowsList();
+        const names = list.map(language);
+        const duplicate = new Set(names).size !== names.length;
+        const mixed = new Set(list.map(row => output(row).value)).size !== list.length;
+        find('[data-warning]').textContent = duplicate ? '请为每路选择不同的语言' : mixed ? '多路译音使用同一声卡会混音，请按需分配独立输出。' : '';
+        start.disabled = refreshing || !active && (!list.length || duplicate || !mic.value && mic.selectedIndex < 0 || list.some(row => output(row).selectedIndex < 0));
+        add.disabled = Boolean(active) || list.length >= supported.length;
+        for (const element of body.querySelectorAll('select,article button,[data-refresh]')) element.disabled = Boolean(active);
+        refresh.disabled = refreshing || Boolean(active);
+        start.classList.toggle('running', Boolean(active));
+        start.textContent = active ? '停止同传' : '开始同传';
+    }
+
+    function populate(select, kind, previous = select.value) {
+        select.replaceChildren(new Option(kind === 'audioinput' ? '系统默认麦克风' : '系统默认输出', ''));
+        for (const d of hardware.filter(d => d.kind === kind && d.deviceId && d.deviceId !== 'default')) {
+            select.add(new Option(d.label || '音频设备 ' + select.length, d.deviceId));
+        }
+        select.value = previous;
+        if (select.selectedIndex < 0) {
+            const missing = new Option('设备不可用，请重新选择', previous);
+            missing.disabled = true;
+            select.add(missing);
+            select.selectedIndex = -1;
+            status.textContent = '设备已断开，请重新选择';
+        }
+    }
+
+    function addRow(name) {
+        const row = document.createElement('article');
+        row.innerHTML = `<section><select aria-label="目标语言" data-language></select><select aria-label="输出声卡" data-output></select><button data-test>试听</button><button data-remove>移除</button></section><output></output>`;
+        const target = row.querySelector('[data-language]');
+        for (const lang of supported) target.add(new Option(lang, lang));
+        target.value = name;
+        populate(output(row), 'audiooutput');
+        row.querySelector('[data-remove]').onclick = () => { row.remove(); update(); };
+        row.querySelector('[data-test]').onclick = async () => {
+            let ctx;
+            try {
+                if (output(row).selectedIndex < 0) throw new Error('请选择输出声卡');
+                ctx = await outputContext(output(row).value);
+                const tone = ctx.createOscillator(), gain = ctx.createGain();
+                gain.gain.value = 0.06;
+                gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.45);
+                tone.connect(gain).connect(ctx.destination);
+                tone.onended = () => ctx.close();
+                tone.start();
+                tone.stop(ctx.currentTime + 0.5);
+            } catch (error) { status.textContent = problem(error); await ctx?.close(); }
+        };
+        rows.append(row);
+        update();
+    }
+
+    function stop(message = '已停止采集和播放') {
+        active?.abort();
+        active = processor = null;
+        meter.value = 0;
+        status.textContent = message;
+        if (supported) update();
+    }
+
+    async function listDevices() {
+        const next = await devices.enumerateDevices();
+        if (!panel.open) return;
+        hardware = next;
+        const missing = (id, kind) => id && !next.some(d => d.deviceId === id && d.kind === kind);
+        if (active) {
+            if (missing(mic.value, 'audioinput') || rowsList().some(row => missing(output(row).value, 'audiooutput'))) {
+                stop('音频设备已断开，请重新选择');
+            } else return;
+        }
+        populate(mic, 'audioinput');
+        for (const row of rowsList()) populate(output(row), 'audiooutput');
+        update();
+    }
+
+    panel.addEventListener('close', () => { lifetime.abort(); stop(); }, { once: true });
+    window.addEventListener('pagehide', () => panel.close(), { signal: lifetime.signal });
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden && active) stop('窗口已隐藏，同传已停止');
+    }, { signal: lifetime.signal });
+    try {
+        if (!devices?.getUserMedia || !AudioContext.prototype.setSinkId) throw new Error('请使用最新版 OneYes ComfyUI 桌面版选择独立声卡');
+        supported = await request('interpreter');
+        if (!panel.open) return;
+        const names = targets.value.split(/[,，、]/).map(item => item.trim()).filter(Boolean);
+        for (const name of new Set(names)) if (supported.includes(name)) addRow(name);
+        status.textContent = names.some(name => !supported.includes(name)) ? '部分语言不支持，请在列表中重新选择' : '待启动';
+        listDevices().catch(error => { status.textContent = problem(error); });
+    } catch (error) { status.textContent = problem(error); return; }
+
+    devices.addEventListener('devicechange', () => listDevices().catch(error => stop(problem(error))), { signal: lifetime.signal });
+    add.onclick = () => addRow(supported.find(name => !rowsList().some(row => language(row) === name)));
+    body.onchange = update;
+    threshold.oninput = () => processor?.port.postMessage(Number(threshold.value) / 1000);
+    refresh.onclick = async () => {
+        refreshing = true;
+        status.textContent = '正在读取设备…';
+        update();
+        try {
+            const stream = await devices.getUserMedia({ audio: true });
+            stream.getTracks().forEach(track => track.stop());
+            status.textContent = '设备已刷新，试听可检查输出';
+            await listDevices();
+        } catch (error) { status.textContent = problem(error); }
+        finally { refreshing = false; update(); }
+    };
+    start.onclick = async () => {
+        if (active) return stop();
+        const controller = active = new AbortController();
+        const { signal } = controller;
+        const contexts = [];
+        signal.onabort = () => contexts.forEach(ctx => ctx.close());
+        const post = async (action, data) => {
+            signal.throwIfAborted();
+            const wav = action === 'listen';
+            const options = { method: 'POST', signal, headers: { 'Content-Type': wav ? 'audio/wav' : 'application/json' },
+                body: wav ? waveFile(data) : JSON.stringify({ ...data, model }) };
+            if (action !== 'speak') return request('interpreter/' + action, options);
+            const response = await api.fetchApi('/oneyes/interpreter/speak', options);
+            if (!response.ok) throw new Error((await response.json()).error || '语音合成失败');
+            return response.arrayBuffer();
+        };
+        update();
+        status.textContent = '正在检查模型和声卡…';
+        try {
+            const list = rowsList();
+            await post('check', {});
+            signal.throwIfAborted();
+            const channels = [];
+            for (const row of list) {
+                const ctx = await outputContext(output(row).value);
+                if (signal.aborted) return ctx.close();
+                contexts.push(ctx);
+                const caption = row.querySelector('output');
+                caption.textContent = '';
+                channels.push(channel(ctx, language(row), post, value => { caption.textContent = value; }, signal));
+            }
+            const capture = new AudioContext({ sampleRate: 16000 });
+            contexts.push(capture);
+            await capture.audioWorklet.addModule(new URL('./speech-processor.mjs', import.meta.url));
+            signal.throwIfAborted();
+            const stream = await devices.getUserMedia({ audio: { ...(mic.value && { deviceId: { exact: mic.value } }),
+                echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+            const release = () => stream.getTracks().forEach(track => track.stop());
+            if (signal.aborted) return release();
+            signal.addEventListener('abort', release, { once: true });
+            stream.getAudioTracks()[0].onended = () => { if (!signal.aborted) stop('麦克风已断开'); };
+            processor = new AudioWorkletNode(capture, 'oneyes-speech', { numberOfOutputs: 0 });
+            threshold.oninput();
+            targets.value = list.map(language).join(',');
+            targets.callback?.(targets.value);
+            node.graph?.change();
+            find('[data-source]').textContent = '';
+            status.textContent = '正在监听 · ' + channels.length + ' 路译音';
+            let previous = Promise.resolve();
+            processor.port.onmessage = ({ data }) => {
+                if (signal.aborted) return;
+                if (typeof data === 'number') { meter.value = Math.min(1, data * 6); return; }
+                status.textContent = '正在识别…';
+                const speech = post('listen', data).catch(error => ({ error }));
+                previous = previous.then(async () => {
+                    const result = await speech;
+                    if (signal.aborted) return;
+                    if (result.error) return stop(problem(result.error));
+                    if (!result.text) { status.textContent = '正在监听…'; return; }
+                    find('[data-source]').textContent = result.text;
+                    status.textContent = '正在监听 · ' + channels.length + ' 路译音';
+                    channels.forEach(send => send(result.text));
+                });
+            };
+            capture.createMediaStreamSource(stream).connect(processor);
+            await capture.resume();
+        } catch (error) { if (!signal.aborted) stop(problem(error)); }
+    };
+}

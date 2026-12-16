@@ -108,8 +108,15 @@ else {
             if (runtime.state().url && ['/oneyes/', '/api/oneyes/'].some(prefix => details.url.startsWith(runtime.state().url + prefix)) && viewer?.webContents.id === details.webContentsId) details.requestHeaders['X-OneYes-Session'] = runtime.token();
             callback({ requestHeaders: details.requestHeaders });
         });
-        session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => callback(permission === 'fullscreen' && details.isMainFrame && contents.mainFrame.url.startsWith(runtime.state().url + '/')));
-        session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) => permission === 'fullscreen' && details.isMainFrame && Boolean(runtime.state().url) && contents?.mainFrame.url.startsWith(runtime.state().url + '/'));
+        const trusted = (contents, details) => Boolean(runtime.state().url && contents && contents === viewer?.webContents &&
+            details.isMainFrame && contents.mainFrame.url.startsWith(runtime.state().url + '/'));
+        session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+            const microphone = permission === 'media' && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio';
+            callback(trusted(contents, details) && (permission === 'fullscreen' || microphone));
+        });
+        session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) =>
+            trusted(contents, details) && (permission === 'fullscreen' || (permission === 'media' &&
+                origin === runtime.state().url && details.mediaType === 'audio')));
         handle('state', async () => ({ ...state(), configured: await vault.status() }));
         handle('settings', settings, true);
         handle('save-keys', async changes => { await vault.save(changes); return vault.status(); }, true);

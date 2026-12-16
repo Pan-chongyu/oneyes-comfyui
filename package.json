@@ -1,7 +1,7 @@
 {
   "name": "oneyes-comfyui",
   "productName": "OneYes ComfyUI",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "private": true,
   "description": "ComfyUI with integrated OneYes accounts and cloud nodes",
   "author": "OneYes",
@@ -111,6 +111,7 @@
       "category": "public.app-category.graphics-design",
       "artifactName": "OneYes-ComfyUI-${version}-macOS-${arch}.${ext}",
       "extendInfo": {
+        "NSMicrophoneUsageDescription": "在你启动实时翻译后采集麦克风声音，用于语音识别和多语种播报。",
         "CFBundleDisplayName": "OneYes ComfyUI"
       }
     },

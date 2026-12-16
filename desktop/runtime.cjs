@@ -58,6 +58,7 @@ function createRuntime({ resources, directory, changed = () => {} }) {
             const extension = path.join(data, 'custom_nodes/oneyes');
             await fs.mkdir(extension, { recursive: true });
             await fs.copyFile(path.join(engine, 'oneyes/custom_node.py'), path.join(extension, '__init__.py'));
+            await fs.cp(path.join(engine, 'oneyes/example_workflows'), path.join(extension, 'example_workflows'), { recursive: true, force: true });
             await fs.cp(path.join(engine, 'oneyes/web'), path.join(extension, 'web'), { recursive: true, force: true });
             await fs.cp(path.join(engine, 'oneyes/locales'), path.join(extension, 'locales'), { recursive: true, force: true });
             const port = await availablePort(), url = `http://127.0.0.1:${port}`;

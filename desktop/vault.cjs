@@ -35,7 +35,7 @@ function createEncryptedStore(directory, filename) {
     return { read: async () => { await operation; return read(); }, update, write: values => update(() => values) };
 }
 
-const profiles = Object.freeze(['default', 'image', 'text', 'claude', 'gemini', 'grok', 'video', 'jev']);
+const profiles = Object.freeze(['default', 'image', 'text', 'claude', 'gemini', 'grok', 'video', 'jev', 'audio']);
 function createVault(directory) {
     const store = createEncryptedStore(directory, 'vault.json');
     function validate(changes) {
