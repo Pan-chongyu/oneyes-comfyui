@@ -169,6 +169,47 @@ app.on('browser-window-created', (_event, window) => {
             await js(`document.querySelector('.oy-live [data-refresh]').onclick()`);
             await waitFor(window, `!document.querySelector('.oy-live [data-refresh]').disabled`);
             assert.match(await js(`document.querySelector('.oy-live [role=status]').textContent`), /设备已刷新/);
+            const routes = await js(`(async () => {
+                const panel = document.querySelector('.oy-live');
+                const mic = panel.querySelector('[data-input]');
+                const sink = panel.querySelector('[data-output]');
+                const devices = navigator.mediaDevices;
+                const refresh = panel.querySelector('[data-refresh]');
+                const start = panel.querySelector('[data-start]');
+                const preview = panel.querySelector('[data-test]');
+                const original = Object.getOwnPropertyDescriptor(devices, 'enumerateDevices');
+                const input = { kind: 'audioinput', deviceId: 'mic-1', label: 'USB Mic' };
+                const cable = { kind: 'audiooutput', deviceId: 'cable-1', label: 'Virtual Cable' };
+                let connected = [input, cable];
+                Object.defineProperty(devices, 'enumerateDevices', { configurable: true, value: async () => connected });
+                const snapshot = async () => {
+                    await refresh.onclick();
+                    return [mic.value, sink.value, start.disabled, preview.disabled];
+                };
+                try {
+                    await refresh.onclick();
+                    mic.value = input.deviceId;
+                    sink.value = cable.deviceId;
+                    const ready = await snapshot();
+                    connected = [input];
+                    const unplugged = await snapshot();
+                    const stillMissing = await snapshot();
+                    connected = [cable];
+                    const micMissing = await snapshot();
+                    connected = [input, cable];
+                    return [ready, unplugged, stillMissing, micMissing, await snapshot()];
+                } finally {
+                    if (original) Object.defineProperty(devices, 'enumerateDevices', original);
+                    else delete devices.enumerateDevices;
+                }
+            })()`);
+            assert.deepEqual(routes, [
+                ['mic-1', 'cable-1', false, false],
+                ['mic-1', 'cable-1', true, true],
+                ['mic-1', 'cable-1', true, true],
+                ['mic-1', 'cable-1', true, false],
+                ['mic-1', 'cable-1', false, false],
+            ]);
             await js(`(async()=>{
                 const ctx = new AudioContext({sampleRate:16000});
                 await ctx.audioWorklet.addModule('/extensions/oneyes/speech-processor.mjs');

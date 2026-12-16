@@ -55,15 +55,19 @@ export async function openInterpreter(node, dialog, request, api) {
         OverconstrainedError: '设备已断开，请重新选择',
     })[error.name] || error.message;
 
+    const unavailable = select => !select.selectedOptions[0] || select.selectedOptions[0].disabled;
+
     function update() {
         const list = rowsList();
         const names = list.map(language);
         const duplicate = new Set(names).size !== names.length;
         const mixed = new Set(list.map(row => output(row).value)).size !== list.length;
-        find('[data-warning]').textContent = duplicate ? '请为每路选择不同的语言' : mixed ? '多路译音使用同一声卡会混音，请按需分配独立输出。' : '';
-        start.disabled = refreshing || !active && (!list.length || duplicate || !mic.value && mic.selectedIndex < 0 || list.some(row => output(row).selectedIndex < 0));
+        const disconnected = unavailable(mic) || list.some(row => unavailable(output(row)));
+        find('[data-warning]').textContent = disconnected ? '设备已断开，请重新连接或选择其他设备' : duplicate ? '请为每路选择不同的语言' : mixed ? '多路译音使用同一声卡会混音，请按需分配独立输出。' : '';
+        start.disabled = refreshing || !active && (!list.length || duplicate || disconnected);
         add.disabled = Boolean(active) || list.length >= supported.length;
         for (const element of body.querySelectorAll('select,article button,[data-refresh]')) element.disabled = Boolean(active);
+        for (const row of list) row.querySelector('[data-test]').disabled = Boolean(active) || unavailable(output(row));
         refresh.disabled = refreshing || Boolean(active);
         start.classList.toggle('running', Boolean(active));
         start.textContent = active ? '停止同传' : '开始同传';
@@ -79,8 +83,7 @@ export async function openInterpreter(node, dialog, request, api) {
             const missing = new Option('设备不可用，请重新选择', previous);
             missing.disabled = true;
             select.add(missing);
-            select.selectedIndex = -1;
-            status.textContent = '设备已断开，请重新选择';
+            missing.selected = true;
         }
     }
 
@@ -95,7 +98,7 @@ export async function openInterpreter(node, dialog, request, api) {
         row.querySelector('[data-test]').onclick = async () => {
             let ctx;
             try {
-                if (output(row).selectedIndex < 0) throw new Error('请选择输出声卡');
+                if (unavailable(output(row))) throw new Error('请选择输出声卡');
                 ctx = await outputContext(output(row).value);
                 const tone = ctx.createOscillator(), gain = ctx.createGain();
                 gain.gain.value = 0.06;
@@ -125,7 +128,7 @@ export async function openInterpreter(node, dialog, request, api) {
         const missing = (id, kind) => id && !next.some(d => d.deviceId === id && d.kind === kind);
         if (active) {
             if (missing(mic.value, 'audioinput') || rowsList().some(row => missing(output(row).value, 'audiooutput'))) {
-                stop('音频设备已断开，请重新选择');
+                stop();
             } else return;
         }
         populate(mic, 'audioinput');
