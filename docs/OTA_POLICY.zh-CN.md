@@ -4,6 +4,8 @@
 
 正式构建由 `.github/workflows/oneyes-desktop.yml` 按 `oneyes-vX.Y.Z` 标签启动，并使用相同标签发布 Release，与上游引擎版本分开。四个原生 Runner 先安装真实 ComfyUI CPU 环境，核对四种 OneYes 节点、19 个原版节点适配与本地工作流，测试通过后才构建。发布任务汇总 Windows x64 EXE、macOS ARM64 DMG / ZIP、Linux x64 / ARM64 AppImage / DEB / RPM，核对九个安装包并为八种 OTA 目标生成签名清单。
 
+macOS 首次构建使用 macOS 15 的 Apple Silicon 环境，重跑时使用 macos-latest。两种环境均执行同一套原生测试、安装包验证和 OTA 分块索引校验。
+
 固定更新地址：`https://github.com/Pan-chongyu/oneyes-comfyui/releases/latest/download/comfy-latest.json`，Detached Ed25519 签名为 `.sig`。每种芯片及 Linux 安装格式独立选择；更新前验证清单签名与包 SHA-256。后台每六小时检查并下载，显示进度、失败重试、安装与自动重新打开；Windows 有独立可视化安装助手。
 
 从 0.1.20 起，八种 OTA 格式全部发布有签名清单绑定的 blockmap，按字节复用本机已验证基包中的相同内容，只请求变化区间，流式重建后校验完整安装包。断线保留分块续传进度；索引或数据请求遇到 408、429 和 5xx 时暂停等待用户重试，不转为重复下载整包。基包缺失／损坏、不支持 Range 或重建校验失败才回退完整下载。“关于”显示实际下载量和复用量。旧客户端升级至此版、首次安装或缺少基包索引时仍需完整包；后续具备基包时自动使用增量。

@@ -31,7 +31,7 @@ jobs:
             arch: arm64
             target: linux
     name: ${{ matrix.platform }} ${{ matrix.arch }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.run_attempt == '1' && 'macos-15' || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
