@@ -58,7 +58,7 @@ async function chooseModel(node) {
         if (!panel.isConnected) return;
         if (!models.length) {
             if (node.comfyClass === 'OneYesInterpreter' && window.oneYesDesktop) {
-                status.textContent = '尚未配置翻译模型。登录后可直接用模板默认模型开始同传，系统会自动匹配 Key。';
+                status.textContent = '此处选择分句翻译模型。实时同传可直接在控制台开始，系统会自动匹配音频 Key。';
                 return;
             }
             const group = {image: 'OpenAI', text: '文字', claude: 'Claude', gemini: 'Gemini', grok: 'Grok 图片', video: 'Grok / Video', jev: 'TypeSafe / JEV'}[profile];

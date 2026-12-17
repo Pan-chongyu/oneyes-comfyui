@@ -524,6 +524,32 @@ test('shared account only creates a missing audio key on interpreter start using
     assert.equal((await createEncryptedStore(f.directory, 'vault.json').read()).interpreter_audio, 'shared-secret');
 });
 
+test('realtime mode accepts a voice-only audio key without any text key or extra creation', async t => {
+    const audio = { ...key, id: 27, group: speechGroup, group_id: speechGroup.id, key: 'voice-only' };
+    let models = ['grok-stt', 'grok-tts'];
+    const f = await fixture(t, {
+        broker: async (operation, args) => {
+            if (operation === 'profile') return user;
+            if (operation === 'groups') return [speechGroup];
+            if (operation === 'keys') return { items: [audio], total: 1 };
+            if (operation === 'key' && args.id === audio.id) return audio;
+            throw Error('Unexpected write');
+        },
+        fetcher: () => inventory(models),
+    });
+    await f.account.call('reuse');
+    const request = { ...setup, mode: 'realtime', model: '', missing: ['audio'] };
+    await assert.rejects(f.account.call('interpreter-keys', request), /权限/);
+    await assert.rejects(f.account.call('interpreter-keys', { ...request, missing: ['text'] }), /同传模型/);
+    for (const id of ['grok-voice-3.0', 'grok-voice-latest']) {
+        models = [id];
+        await f.account.call('interpreter-keys', request);
+        const saved = await createEncryptedStore(f.directory, 'vault.json').read();
+        assert.equal(saved.interpreter_audio, audio.key);
+        assert.equal(saved.interpreter_text, undefined);
+    }
+});
+
 test('an offline model check cannot create credentials or replace a previous binding', async t => {
     const f = await fixture(t, {
         broker: async operation => {

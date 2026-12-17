@@ -11,7 +11,7 @@
 - **原版 API 节点接入**：适配 22 个原版节点，包含 GPT 图片 / ChatGPT、Claude、Gemini / Nano Banana、Grok 图片与视频、字节跳动 Seedance 视频及文件 / 高级选项。保留原节点 ID、参数与输出，导入工作流继续连线使用；具体范围见 [原版节点适配](docs/NATIVE_NODES.zh-CN.md)。
 - **Seedance 视频**：使用 Grok 平台的 Video 分组，搜索“字节跳动”选择文生视频、单图生视频或首尾帧节点。可用型号按节点和当前 Key 筛选。
 - **OneYes JEV 决策**：使用 TypeSafe 平台的 JEV 分组，将文本交给模型判断、选择方案或评分。结果、数值与详情可分别连接到后续节点。
-- **麦克风多语同传**支持 17 种目标语言。打开同名模板，为各语言选择输出声卡并试听，再点「开始同传」。桌面版会先检查已有 Key 是否支持所选翻译模型、语音识别和合成。缺少时，会在可用的 OpenAI VIP / SVIP、DeepSeek 或 Grok 音频分组创建 `ComfyUI_工作流`。复用主客户端登录并新建 Key 需要 OneYes 桌面版 v0.1.197 或更高版本。打开控制台或试听不会新建 Key。语音识别、翻译和合成按用量计费。
+- **麦克风多语同传**支持 17 种目标语言。打开同名模板，按语言选择声卡并试听。点击「开始同传」后，默认通过 Grok Voice 持续收音、显示字幕并播放译音，每种语言独立连接和计费。需要使用节点里选定的文字模型时，请切换到「分句翻译」。开始时自动匹配 Key，缺少时按需创建 `ComfyUI_工作流`。复用主客户端登录新建 Key 需要 OneYes 桌面版 v0.1.197 或更高版本。
 - **OneYes 文生图**：异步接口提交，保存原任务回执；断网或重启后继续取回，不自动重发付费请求。
 - **OneYes 参考图编辑**：二进制上传全部参考图片，保留原分辨率。数量与参数能力由模型决定。
 - **OneYes 取回原图片任务**：使用本地任务编号恢复原结果，无需再生成。
@@ -60,7 +60,7 @@ Key 存储文件与本机主密钥受用户目录权限保护；能读取该用�
 
 ## English
 
-**Live microphone interpretation** supports 17 target languages. Open the `麦克风多语同传` template, choose an output device for each language and click `开始同传` to start. The desktop app checks existing keys for the selected translation model and both speech services. When a key is missing, it can create `ComfyUI_工作流` in an eligible OpenAI VIP/SVIP, DeepSeek or Grok audio group. Key creation through a shared login requires OneYes Desktop v0.1.197 or later. Opening the console or testing an output does not create keys. Speech recognition, translation and synthesis incur usage charges.
+**Live microphone interpretation** supports 17 target languages. Open the `麦克风多语同传` template, choose an output device per language and click `开始同传`. The default real-time mode streams captions and speech through Grok Voice. Each language has a separately billed session. Switch to `分句翻译` for the text model selected on the node. Starting checks existing keys and can create a missing `ComfyUI_工作流` key. Shared login requires OneYes Desktop v0.1.197 or later for key creation.
 
 OneYes ComfyUI is a public fork of ComfyUI with OneYes cloud nodes and accounts integrated into native Settings → User. Original local-model nodes, workflows and custom nodes are preserved.
 

@@ -33,6 +33,78 @@ export async function outputContext(deviceId) {
     }
 }
 
+// The server forwards signed 16-bit mono PCM as it arrives, without a WAV header.
+function pcmPlayer(context) {
+    let next = 0;
+    return bytes => {
+        const pcm = new Int16Array(bytes);
+        const buffer = context.createBuffer(1, pcm.length, 24000);
+        const samples = buffer.getChannelData(0);
+        for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        if (next <= context.currentTime) next = context.currentTime + 0.04;
+        source.start(next);
+        next += buffer.duration;
+    };
+}
+
+export function liveChannel({ context, language, session, signal, caption, source, fail }) {
+    return new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        const url = new URL('/api/oneyes/interpreter/realtime', location.origin);
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+        const socket = new WebSocket(url);
+        socket.binaryType = 'arraybuffer';
+        const play = pcmPlayer(context);
+        let ready = false, ended = false, transcript = '';
+        const stop = message => {
+            if (ended || signal.aborted) return;
+            ended = true;
+            socket.close();
+            const error = new Error(language + ' · ' + message);
+            if (ready) fail(error);
+            else reject(error);
+        };
+        signal.addEventListener('abort', () => {
+            socket.close();
+            reject(signal.reason);
+        }, { once: true });
+        socket.onopen = () => {
+            if (!signal.aborted) socket.send(JSON.stringify({ session, language }));
+        };
+        socket.onerror = socket.onclose = () => stop('实时连接中断，请重新开始或切换分句翻译');
+        socket.onmessage = ({ data }) => {
+            if (ended || signal.aborted) return;
+            try {
+                if (data instanceof ArrayBuffer) {
+                    if (ready) play(data);
+                    return;
+                }
+                const event = JSON.parse(data);
+                if (event.type === 'error') return stop(event.message);
+                if (event.type === 'ready' && !ready) {
+                    ready = true;
+                    resolve(packet => {
+                        if (signal.aborted || ended) return;
+                        if (socket.readyState !== WebSocket.OPEN) return stop('实时连接已关闭，请重新开始');
+                        socket.send(packet);
+                    });
+                }
+                if (event.type === 'source' && event.text) source(event.text);
+                if (event.type === 'translation') {
+                    transcript = event.text || transcript + event.delta;
+                    caption(transcript);
+                }
+                if (event.type === 'done') transcript = '';
+            } catch {
+                stop('译音播放异常，请检查声卡并重新开始');
+            }
+        };
+    });
+}
+
 // Start recognition immediately, but deliver both failures and transcripts in capture order.
 export function speechQueue(post, signal, receive, fail) {
     let tail = Promise.resolve();

@@ -104,9 +104,9 @@ class OneYesInterpreter(io.ComfyNode):
         return io.Schema(
             node_id="OneYesInterpreter", display_name="OneYes 麦克风多语同传", category="OneYes/音频",
             is_output_node=True, not_idempotent=True,
-            description="运行后在控制台选择麦克风和各语言声卡，点击开始才会采集并发送音频。",
+            description="在控制台选择麦克风和各语言声卡。默认实时同传，每路单独计费。分句翻译使用下方文字模型。",
             inputs=[
-                io.String.Input("model", display_name="翻译模型", default="gpt-5.6-sol"),
+                io.String.Input("model", display_name="分句翻译模型", default="gpt-5.6-sol"),
                 io.String.Input("languages", display_name="目标语言", default="英语,日语", tooltip="以逗号分隔，可在同传控制台选择"),
             ], outputs=[],
         )

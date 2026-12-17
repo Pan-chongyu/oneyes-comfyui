@@ -25,13 +25,30 @@ import base64
 from io import BytesIO
 from PIL import Image
 from oneyes.routes import client
+from oneyes.realtime import VoiceRelay
+import asyncio
+async def local_voice(self, origin, model, key):
+    assert key == "sk-speech-test-secret" and model == "grok-voice-3.0"
+    class FakeVoice:
+        async def send_json(_, data):
+            if data["type"] == "response.create":
+                await self.local.send_json({"type": "source", "text": "Hello"})
+                await self.local.send_json({"type": "translation", "delta": self.language + "译音"})
+                await self.local.send_bytes(bytes(4800))
+                self.responding = False
+                await self.local.send_json({"type": "done"})
+    self.remote = FakeVoice()
+    self.ready = True
+    await self.local.send_json({"type": "ready"})
+    await asyncio.Event().wait()
+VoiceRelay.connect = local_voice
 buffer = BytesIO()
 Image.new('RGB', (17, 23), 'blue').save(buffer, 'PNG')
 async def request(origin, path, key, payload=None, multipart=None):
     if path == '/models':
         assert payload is None and multipart is None
         if key == 'sk-speech-test-secret':
-            return {'data': [{'id': 'grok-stt'}, {'id': 'grok-tts'}]}, 1
+            return {'data': [{'id': 'grok-stt'}, {'id': 'grok-tts'}, {'id': 'grok-voice-3.0'}]}, 1
         models = ['deepseek-chat'] if key == 'sk-text-test-secret' else ['gpt-6.2-sol','gpt-image-2.5','claude-opus-4-6','doubao-seedance-2.0','doubao-seedance-2.5','doubao-seedance-2.0 [480p-4k 4-15s ¥13.2/百万Token起]','doubao-seedance-2.0-fast','jev-latest','grok-stt']
         return {'data': [{'id': model} for model in models]}, 1
     assert key == 'sk-image-test-secret'
@@ -100,7 +117,7 @@ service.createAccount = options => createAccount({ ...options,
         const route = new URL(url).pathname.replace('/api/v1', '');
         if (route === '/v1/models') {
             assert.equal(init.headers.Authorization, 'Bearer sk-speech-test-secret');
-            return Promise.resolve(new Response(JSON.stringify({ data: [{ id: 'grok-stt' }, { id: 'grok-tts' }] })));
+            return Promise.resolve(new Response(JSON.stringify({ data: [{ id: 'grok-stt' }, { id: 'grok-tts' }, { id: 'grok-voice-3.0' }] })));
         }
         if (route === '/settings/public') return json({});
         if (route === '/auth/login') return json({ requires_2fa: true, temp_token: 'challenge-test-secret' });
@@ -452,12 +469,31 @@ app.on('browser-window-created', (_event, window) => {
             await js(`window.testInterpreter.widgets.find(w=>w.name==='打开同传控制台').callback()`);
             await waitFor(window, `!!document.querySelector('.oy-live [data-start]')?.onclick`);
             assert.equal(audioWrites, 0, 'Opening the template must not create keys');
+            assert.equal(await js(`document.querySelector('.oy-live [data-mode]').value`), 'realtime');
             await js(`(()=>{
                 const context = new AudioContext();
                 const silence = context.createMediaStreamDestination();
+                const tone = context.createOscillator();
+                tone.connect(silence);
+                window.testTone = tone;
                 window.testSilence=context;
-                Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>silence.stream.clone()});
+                window.testTracks=[];
+                Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>{
+                    const stream=silence.stream.clone();
+                    window.testTracks.push(stream.getAudioTracks()[0]);
+                    return stream;
+                }});
             })()`);
+            await js(`document.querySelector('.oy-live [data-start]').click()`);
+            await waitFor(window, `document.querySelector('.oy-live [role=status]').textContent.includes('正在监听') || !document.querySelector('.oy-live [data-start]').classList.contains('running')`);
+            assert.match(await js(`document.querySelector('.oy-live [role=status]').textContent`), /2 路实时译音/);
+            await js(`window.testTone.start()`);
+            await waitFor(window, `[...document.querySelectorAll('.oy-live article output')].every(el => el.textContent.endsWith('译音'))`);
+            assert.equal(await js(`document.querySelector('.oy-live [data-source]').textContent`), 'Hello');
+            assert.equal(await js(`window.testTracks[0].readyState`), 'live');
+            await js(`window.testTone.stop();document.querySelector('.oy-live [data-start]').click()`);
+            assert.equal(await js(`window.testTracks[0].readyState`), 'ended');
+            await js(`document.querySelector('.oy-live [data-mode]').value='sentence'; document.querySelector('.oy-live [data-mode]').dispatchEvent(new Event('change',{bubbles:true}))`);
             for (let attempt=0; attempt<2; attempt++) {
                 await js(`document.querySelector('.oy-live [data-start]').click()`);
                 await waitFor(window, `document.querySelector('.oy-live [role=status]').textContent.includes('正在监听')`);

@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import secrets
@@ -6,6 +7,7 @@ import wave
 import aiohttp
 from aiohttp import web
 
+from .realtime import VOICE_MODELS, VoiceRelay, serve_voice
 from .service import OneYesError, model_kind, safe_error
 
 LANGUAGES = ["英语", "日语", "韩语", "中文", "法语", "德语", "西班牙语", "葡萄牙语", "意大利语",
@@ -13,6 +15,7 @@ LANGUAGES = ["英语", "日语", "韩语", "中文", "法语", "德语", "西班
 
 
 TEXT_PROFILES = ("text", "image", "default", "interpreter_text")
+AUDIO_PROFILES = ("audio", "interpreter_audio", "default")
 
 
 def available_profiles(client, names):
@@ -51,7 +54,7 @@ async def find_profiles(client, model):
     bindings = {}
     for role, candidates, required in (
         ("text", TEXT_PROFILES, {model}),
-        ("audio", ("audio", "interpreter_audio", "default"), {"grok-stt", "grok-tts"}),
+        ("audio", AUDIO_PROFILES, {"grok-stt", "grok-tts"}),
     ):
         for profile, key in available_profiles(client, candidates):
             if key not in inspected:
@@ -65,6 +68,20 @@ async def find_profiles(client, model):
                 bindings[role] = (profile, hashlib.sha256(key.encode()).digest())
                 break
     return bindings
+
+
+async def find_voice(client):
+    for profile, key in available_profiles(client, AUDIO_PROFILES):
+        try:
+            inventory = await client.models(profile)
+        except OneYesError as error:
+            if error.status in (401, 403):
+                continue
+            raise
+        for model in VOICE_MODELS:
+            if model in inventory["models"]:
+                return model, inventory["origin"], {"audio": (profile, hashlib.sha256(key.encode()).digest())}
+    return None, None, {}
 
 
 async def transcribe(client, audio, profile="audio"):
@@ -120,24 +137,56 @@ async def translate(client, model, language, text, profile="text"):
     return translation.strip()
 
 
-def register_interpreter(routes, client, authorize):
-    # One active console. Pin both credentials for the lifetime of a translation session.
-    current = None
+class InterpreterSession:
+    def __init__(self, model, bindings, origin=None, languages=()):
+        self.id = secrets.token_urlsafe(24)
+        self.model = model
+        self.bindings = bindings
+        self.origin = origin
+        self.languages = set(languages)
+        self.replaced = asyncio.Event()
 
-    def active_profile(request, role, model=None):
-        session_id = request.headers.get("X-OneYes-Interpreter")
-        if session_id is None:
-            return role
-        if not current or current[0] != session_id or model is not None and current[1] != model:
+    def validate(self, client):
+        if self.replaced.is_set():
             raise OneYesError("同传配置已更改，请重新开始同传", 409)
-        for profile, fingerprint in current[2].values():
+        for profile, fingerprint in self.bindings.values():
             try:
                 key = client.vault.key(profile)
             except ValueError:
                 raise OneYesError("同传 Key 已移除，请重新开始同传", 409) from None
             if hashlib.sha256(key.encode()).digest() != fingerprint:
                 raise OneYesError("同传 Key 已更改，请重新开始同传", 409)
-        return current[2][role][0]
+
+
+def register_interpreter(routes, client, authorize):
+    current = None
+
+    def active_profile(request, role, model=None):
+        session_id = request.headers.get("X-OneYes-Interpreter")
+        if session_id is None:
+            return role
+        if not current or current.origin or current.id != session_id or model is not None and current.model != model:
+            raise OneYesError("同传配置已更改，请重新开始同传", 409)
+        current.validate(client)
+        return current.bindings[role][0]
+
+    async def begin_voice(socket, data):
+        session = current
+        language = data.get("language")
+        if not session or not session.origin or data.get("session") != session.id:
+            raise OneYesError("实时会话已失效，请重新开始同传")
+        if not isinstance(language, str) or language not in session.languages:
+            raise OneYesError("请重新选择译音语言，每种语言只连接一次")
+        session.validate(client)
+        session.languages.remove(language)
+        relay = VoiceRelay(socket, language, lambda: session.validate(client))
+        key = client.vault.key(session.bindings["audio"][0])
+        await relay.run(session.origin, session.model, key, session.replaced)
+
+    @routes.get("/oneyes/interpreter/realtime")
+    async def realtime(request):
+        authorize(request)
+        return await serve_voice(request, begin_voice)
 
     @routes.get("/oneyes/interpreter")
     async def languages(request):
@@ -167,18 +216,31 @@ def register_interpreter(routes, client, authorize):
                         raise web.HTTPBadRequest()
                     return web.Response(body=await synthesize(client, text, active_profile(request, "audio")), content_type="audio/wav",
                                         headers={"Cache-Control": "no-store"})
-                if not isinstance(model, str) or model_kind(model) != "chat":
+                realtime_mode = action == "check" and data.get("mode") == "realtime"
+                if not realtime_mode and (not isinstance(model, str) or model_kind(model) != "chat"):
                     raise OneYesError("请在节点选择可用的文字翻译模型")
                 if action == "check":
-                    bindings = await find_profiles(client, model)
-                    missing = [role for role in ("text", "audio") if role not in bindings]
+                    if realtime_mode:
+                        targets = data.get("languages")
+                        if not isinstance(targets, list) or not targets or any(lang not in LANGUAGES for lang in targets) or len(set(targets)) != len(targets):
+                            raise OneYesError("请选择不同的译音语言")
+                        model, origin, bindings = await find_voice(client)
+                        missing = [] if bindings else ["audio"]
+                    else:
+                        origin, targets = None, ()
+                        bindings = await find_profiles(client, model)
+                        missing = [role for role in ("text", "audio") if role not in bindings]
                     if missing:
                         if data.get("prepare") is not True:
+                            if realtime_mode:
+                                raise OneYesError("请配置支持实时语音的 Grok 音频 Key，或切换分句翻译")
                             raise OneYesError("请检查翻译模型和 Grok 音频分组 Key")
                         result = {"ready": False, "missing": missing}
                     else:
-                        current = (secrets.token_urlsafe(24), model, bindings)
-                        result = {"ready": True, "session": current[0]}
+                        if current:
+                            current.replaced.set()
+                        current = InterpreterSession(model, bindings, origin, targets)
+                        result = {"ready": True, "session": current.id}
                 elif action == "translate":
                     result = {"text": await translate(client, model, data.get("language"), data.get("text"), active_profile(request, "text", model))}
                 else:

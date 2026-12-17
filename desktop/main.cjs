@@ -105,7 +105,12 @@ else {
             app.quit();
         } });
         session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-            if (runtime.state().url && ['/oneyes/', '/api/oneyes/'].some(prefix => details.url.startsWith(runtime.state().url + prefix)) && viewer?.webContents.id === details.webContentsId) details.requestHeaders['X-OneYes-Session'] = runtime.token();
+            const local = runtime.state().url;
+            if (local && viewer?.webContents.id === details.webContentsId &&
+                (['/oneyes/', '/api/oneyes/'].some(prefix => details.url.startsWith(local + prefix)) ||
+                    details.url === local.replace(/^http:/, 'ws:') + '/api/oneyes/interpreter/realtime')) {
+                details.requestHeaders['X-OneYes-Session'] = runtime.token();
+            }
             callback({ requestHeaders: details.requestHeaders });
         });
         const trusted = (contents, details) => Boolean(runtime.state().url && contents && contents === viewer?.webContents &&

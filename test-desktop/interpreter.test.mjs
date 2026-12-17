@@ -2,7 +2,95 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { channel, speechQueue, waveFile } from '../oneyes/web/interpret-audio.mjs';
+import { channel, liveChannel, speechQueue, waveFile } from '../oneyes/web/interpret-audio.mjs';
+
+test('live capture gates noise, preserves pre-roll, delivers before the first pause and never repeats samples', async () => {
+    let Processor;
+    const events = [];
+    vm.runInNewContext(await readFile('oneyes/web/speech-processor.mjs', 'utf8'), {
+        sampleRate: 16000, registerProcessor: (_, value) => { Processor = value; },
+        AudioWorkletProcessor: class { port = { postMessage: value => { if (typeof value !== 'number') events.push(value); } }; },
+    });
+    const capture = new Processor({ processorOptions: { realtime: true } });
+    const feed = (frames, amplitude) => {
+        for (let i = 0; i < frames; i++) capture.process([[new Float32Array(128).fill(amplitude)]]);
+    };
+    feed(1000, 0);
+    feed(4, 0.8);
+    feed(100, 0);
+    assert.deepEqual(events, []);
+    feed(16, 0.25);
+    assert.ok(events.length && events.every(e => e.byteLength <= 6400));
+    feed(400, 0.25);
+    assert.equal(events.filter(e => e === 'commit').length, 2);
+    feed(30, 0);
+    assert.equal(events.at(-1), 'commit');
+    assert.equal(events.filter(e => e === 'commit').length, 3);
+    const samples = events.filter(e => e !== 'commit').flatMap(e => [...new Int16Array(e)]);
+    assert.equal(samples.indexOf(8192), 3200);
+    assert.equal(samples.filter(v => v === 8192).length, 416 * 128);
+});
+
+test('two live destinations play PCM on arrival without waiting for turn completion or the other output', async t => {
+    const open = [], played = [], captions = [], errors = [];
+    const previous = Object.getOwnPropertyDescriptors(globalThis);
+    t.after(() => {
+        for (const name of ['location', 'WebSocket']) {
+            if (previous[name]) Object.defineProperty(globalThis, name, previous[name]);
+            else delete globalThis[name];
+        }
+    });
+    globalThis.location = { origin: 'http://127.0.0.1:8000' };
+    globalThis.WebSocket = class {
+        static OPEN = 1;
+        readyState = 1;
+        sent = [];
+        constructor(url) { this.url = url.href; open.push(this); }
+        send(data) { this.sent.push(data); }
+        close() { this.readyState = 3; }
+        event(data) { this.onmessage({ data: data instanceof ArrayBuffer ? data : JSON.stringify(data) }); }
+    };
+    const controller = new AbortController();
+    const create = language => liveChannel({
+        language, signal: controller.signal, session: 'ephemeral',
+        fail: error => errors.push(error), caption: text => captions.push([language, text]), source() {},
+        context: {
+            currentTime: 5, destination: language,
+            createBuffer(_, length, rate) {
+                const samples = new Float32Array(length);
+                return { duration: length / rate, getChannelData: () => samples, samples };
+            },
+            createBufferSource() {
+                return { connect(id) { this.id = id; }, start(when) { played.push([this.id, when, this.buffer.samples[0]]); } };
+            },
+        },
+    });
+    const ready = Promise.all([create('日语'), create('英语')]);
+    for (const socket of open) {
+        assert.equal(socket.url, 'ws://127.0.0.1:8000/api/oneyes/interpreter/realtime');
+        socket.onopen();
+        assert.equal(JSON.parse(socket.sent[0]).session, 'ephemeral');
+        socket.event({ type: 'ready' });
+    }
+    const sends = await ready;
+    const audio = new Int16Array(2400).fill(16384).buffer;
+    sends.forEach(send => send(audio));
+    open[1].event({ type: 'translation', delta: 'Good' });
+    open[1].event(audio);
+    open[1].event({ type: 'translation', delta: ' morning' });
+    open[1].event(audio);
+    assert.deepEqual(captions.at(-1), ['英语', 'Good morning']);
+    assert.equal(played.length, 2);
+    assert.ok(Math.abs(played[1][1] - played[0][1] - 0.1) < 1e-6);
+    open[0].event(new Int16Array([-8192]).buffer);
+    assert.deepEqual(played.map(([id, , value]) => [id, value]), [['英语', 0.5], ['英语', 0.5], ['日语', -0.25]]);
+    controller.abort();
+    open[1].event(audio);
+    sends.forEach(send => send('commit'));
+    assert.equal(played.length, 3);
+    assert.ok(open.every(socket => socket.readyState === 3 && socket.sent.length === 2));
+    assert.deepEqual(errors, []);
+});
 
 test('silence never triggers a request and speech includes pre-roll and correct PCM header', async () => {
     let Processor;

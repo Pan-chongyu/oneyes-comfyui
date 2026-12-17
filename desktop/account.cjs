@@ -155,18 +155,20 @@ function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogi
             if (!response.ok) throw new Error('无法核对同传模型权限，请稍后重试');
             const result = await response.json().catch(() => null);
             if (!Array.isArray(result?.data)) throw new Error('同传模型列表格式异常，请刷新后重试');
+            if (required === 'realtime') return result.data.some(item => ['grok-voice-latest', 'grok-voice-3.0'].includes(item?.id));
             return required.every(model => result.data.some(item => item?.id === model));
         }
         throw new Error('无法连接 OneYes，请检查网络后重新开始同传');
     }
-    async function interpreterKeys({ model, missing, account_id }, job) {
+    async function interpreterKeys({ model, missing, account_id, mode }, job) {
         const ensureActive = () => {
             if (job.cancelled || session.user?.id !== account_id) throw new Error('同传已停止或登录账号已变更');
         };
         ensureActive();
         if (!connected || challenge) throw new Error('请先登录 OneYes 或重新连接主客户端');
-        if (typeof model !== 'string' || !model.trim() || !Array.isArray(missing) || !missing.length ||
-            missing.some(role => !INTERPRETER_KEYS.includes(role))) throw new Error('请选择有效的同传模型');
+        const realtime = mode === 'realtime';
+        if ((!realtime && (typeof model !== 'string' || !model.trim())) || !Array.isArray(missing) || !missing.length ||
+            missing.some(role => realtime ? role !== 'audio' : !INTERPRETER_KEYS.includes(role))) throw new Error('请选择有效的同传模型');
         const available = await groups();
         ensureActive();
         const items = await listKeys();
@@ -176,7 +178,7 @@ function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogi
             const allowed = available.filter(g => Number.isSafeInteger(g.id) && g.id > 0 && interpreterGroup(role, model, g));
             const rank = g => role === 'audio' ? Number(g.id === 25) : Number(/^svip$/i.test(g.name));
             allowed.sort((a, b) => rank(b) - rank(a) || a.id - b.id);
-            const required = role === 'audio' ? ['grok-stt', 'grok-tts'] : [model];
+            const required = role === 'text' ? [model] : mode === 'realtime' ? 'realtime' : ['grok-stt', 'grok-tts'];
             const title = role === 'audio' ? 'Grok 音频' : '翻译模型';
             if (!allowed.length) throw new Error('没有匹配的' + title + '分组，请检查账号权限或手动配置 Key');
             let secret, create;
