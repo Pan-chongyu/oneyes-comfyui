@@ -36,12 +36,16 @@ export async function openInterpreter(node, dialog, request, api) {
     <section><strong>译音输出</strong><button data-add>＋ 添加语言</button></section>
     <div data-rows></div>
     <small data-warning class="notice"></small>
-    <footer><small>开始后将语音分句发送至 OneYes，识别、翻译与合成按用量计费。建议佩戴耳机。</small>
+    <footer><small data-key-info></small><small>开始后将语音分句发送至 OneYes，识别、翻译与合成按用量计费。建议佩戴耳机。</small>
+    <button data-settings hidden>登录或管理 Key</button>
     <section><strong role="status">正在读取语言…</strong><button data-start disabled>开始同传</button></section></footer>`;
     const find = selector => body.querySelector(selector);
     const mic = find('[data-input]'), refresh = find('[data-refresh]'), add = find('[data-add]');
     const status = find('[role=status]'), start = find('[data-start]'), rows = find('[data-rows]');
     const meter = find('meter'), threshold = find('input'), devices = navigator.mediaDevices;
+    const desktop = window.oneYesDesktop, settings = find('[data-settings]');
+    find('[data-key-info]').textContent = desktop ? '开始时自动匹配翻译和音频 Key，缺少时在已登录账号中创建。' : '请在 OneYes 设置中配置文字和 Grok 音频 Key。';
+    settings.onclick = () => { panel.close(); desktop.openSettings('account'); };
     find('[data-model]').textContent = '自动识别语种  ·  ' + model;
     const rowsList = () => [...rows.children];
     const output = row => row.querySelector('[data-output]');
@@ -53,7 +57,7 @@ export async function openInterpreter(node, dialog, request, api) {
         NotFoundError: '未找到选定的音频设备，请刷新并重新选择',
         NotReadableError: '设备无法打开，请检查是否被独占',
         OverconstrainedError: '设备已断开，请重新选择',
-    })[error.name] || error.message;
+    })[error.name] || error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
 
     const unavailable = select => !select.selectedOptions[0] || select.selectedOptions[0].disabled;
 
@@ -171,6 +175,8 @@ export async function openInterpreter(node, dialog, request, api) {
         if (active) return stop();
         const controller = active = new AbortController();
         const { signal } = controller;
+        let session;
+        settings.hidden = true;
         const contexts = [];
         signal.onabort = () => contexts.forEach(ctx => ctx.close());
         const post = async (action, data) => {
@@ -178,17 +184,38 @@ export async function openInterpreter(node, dialog, request, api) {
             const wav = action === 'listen';
             const options = { method: 'POST', signal, headers: { 'Content-Type': wav ? 'audio/wav' : 'application/json' },
                 body: wav ? waveFile(data) : JSON.stringify({ ...data, model }) };
+            if (session) options.headers['X-OneYes-Interpreter'] = session;
             if (action !== 'speak') return request('interpreter/' + action, options);
             const response = await api.fetchApi('/oneyes/interpreter/speak', options);
             if (!response.ok) throw new Error((await response.json()).error || '语音合成失败');
             return response.arrayBuffer();
         };
         update();
-        status.textContent = '正在检查模型和声卡…';
+        status.textContent = '正在检查同传 Key…';
         try {
             const list = rowsList();
-            await post('check', {});
+            const account = desktop && (await desktop.state()).account;
+            let check = await post('check', { prepare: Boolean(desktop) });
+            if (check.missing?.length && desktop) {
+                if (!account?.connected) throw new Error('请先登录 OneYes，或复用客户端登录');
+                status.textContent = '正在自动配置同传 Key…';
+                signal.throwIfAborted();
+                const request_id = crypto.randomUUID();
+                const cancel = () => desktop.account('cancel-interpreter', { request_id }).catch(() => {});
+                signal.addEventListener('abort', cancel, { once: true });
+                try {
+                    await desktop.account('interpreter-keys', { account_id: account.user.id, model, missing: check.missing, request_id });
+                } finally {
+                    signal.removeEventListener('abort', cancel);
+                }
+                check = await post('check', {});
+            }
             signal.throwIfAborted();
+            if (desktop && (await desktop.state()).account?.user?.id !== account?.user?.id) throw new Error('登录账号已变更，请重新开始同传');
+            signal.throwIfAborted();
+            if (!check.ready || desktop && !check.session) throw new Error('同传 Key 尚未就绪，请重新开始');
+            session = check.session;
+            status.textContent = '正在连接麦克风和声卡…';
             const channels = [];
             for (const row of list) {
                 const ctx = await outputContext(output(row).value);
@@ -233,6 +260,11 @@ export async function openInterpreter(node, dialog, request, api) {
             };
             capture.createMediaStreamSource(stream).connect(processor);
             await capture.resume();
-        } catch (error) { if (!signal.aborted) stop(problem(error)); }
+        } catch (error) {
+            if (!signal.aborted) {
+                settings.hidden = !desktop || Boolean(session);
+                stop(problem(error));
+            }
+        }
     };
 }

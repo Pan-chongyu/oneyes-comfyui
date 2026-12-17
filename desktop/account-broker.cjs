@@ -11,7 +11,9 @@ function brokerDirectory() {
     return join(base, 'ai.oneyes.desktop/canvas-link');
 }
 async function brokerCall(operation, args = {}, accountId, directory = brokerDirectory()) {
-    if (!['profile', 'groups', 'keys', 'key'].includes(operation)) throw new Error('不支持的本机账户操作');
+    if (!['profile', 'groups', 'keys', 'key', 'create_comfy_interpreter_key'].includes(operation)) throw new Error('不支持的本机账户操作');
+    if (operation === 'create_comfy_interpreter_key' && (!Number.isSafeInteger(accountId) || accountId <= 0 ||
+        !Number.isSafeInteger(args.group_id) || args.group_id <= 0 || Object.keys(args).length !== 1)) throw new Error('同传账号或分组无效');
     try {
         const metadata = await lstat(directory);
         if (!metadata.isDirectory() || metadata.isSymbolicLink() || (process.getuid && (metadata.uid !== process.getuid() || (metadata.mode & 0o077)))) throw new Error('OneYes 本机连接权限无效');

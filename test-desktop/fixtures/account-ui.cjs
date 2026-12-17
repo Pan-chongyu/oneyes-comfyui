@@ -30,6 +30,8 @@ Image.new('RGB', (17, 23), 'blue').save(buffer, 'PNG')
 async def request(origin, path, key, payload=None, multipart=None):
     if path == '/models':
         assert payload is None and multipart is None
+        if key == 'sk-speech-test-secret':
+            return {'data': [{'id': 'grok-stt'}, {'id': 'grok-tts'}]}, 1
         models = ['deepseek-chat'] if key == 'sk-text-test-secret' else ['gpt-6.2-sol','gpt-image-2.5','claude-opus-4-6','doubao-seedance-2.0','doubao-seedance-2.5','doubao-seedance-2.0 [480p-4k 4-15s ¥13.2/百万Token起]','doubao-seedance-2.0-fast','jev-latest','grok-stt']
         return {'data': [{'id': model} for model in models]}, 1
     assert key == 'sk-image-test-secret'
@@ -89,10 +91,17 @@ const rendererErrors = [];
 const user = () => ({ id: identity, email: 'creator@example.test', username: '创作者', balance: 12.34, avatar_url: avatar });
 const groups = [{ id: 5, name: 'SVIP', platform: 'OpenAI' }, { id: 6, name: 'DeepSeek', platform: 'DeepSeek' }];
 const keys = [{ id: 8, name: '图片工作流', group_id: 5, group: groups[0], key: 'sk-image-test-secret', status: 'active' }, { id: 9, name: '文字工作流', group_id: 6, group: groups[1], key: 'sk-text-test-secret', status: 'active' }];
+const audioGroup = { id: 25, platform: 'Grok', name: '音频' };
+const audioKey = { id: 10, group_id: 25, group: audioGroup, name: 'ComfyUI_工作流', key: 'sk-speech-test-secret', status: 'active' };
+let audioWrites = 0;
 const json = data => Promise.resolve(new Response(JSON.stringify({ code: 0, data })));
 service.createAccount = options => createAccount({ ...options,
     fetcher: (url, init) => {
         const route = new URL(url).pathname.replace('/api/v1', '');
+        if (route === '/v1/models') {
+            assert.equal(init.headers.Authorization, 'Bearer sk-speech-test-secret');
+            return Promise.resolve(new Response(JSON.stringify({ data: [{ id: 'grok-stt' }, { id: 'grok-tts' }] })));
+        }
         if (route === '/settings/public') return json({});
         if (route === '/auth/login') return json({ requires_2fa: true, temp_token: 'challenge-test-secret' });
         if (route === '/auth/login/2fa') {
@@ -113,8 +122,14 @@ service.createAccount = options => createAccount({ ...options,
         if (!shared) throw new Error('No desktop in test');
         if (operation === 'profile') return user();
         assert.equal(accountId, identity);
-        if (operation === 'groups') return groups;
+        if (operation === 'groups') return [...groups, audioGroup];
         if (operation === 'keys') return { items: keys, total: keys.length };
+        if (operation === 'create_comfy_interpreter_key') {
+            assert.deepEqual(args, { group_id: 25 });
+            audioWrites++;
+            keys.push(audioKey);
+            return audioKey;
+        }
         if (operation === 'key') return keys.find(key => key.id === args.id);
         throw new Error('Unexpected test operation');
     },
@@ -163,6 +178,9 @@ app.on('browser-window-created', (_event, window) => {
                 node.widgets.find(w => w.name==='打开同传控制台').callback();
             })()`);
             await waitFor(window, `document.querySelectorAll('.oy-live article').length===2 && !!document.querySelector('.oy-live [data-add]').onclick`);
+            await js(`document.querySelector('.oy-live [data-start]').click()`);
+            await waitFor(window, `!document.querySelector('.oy-live [data-settings]').hidden`);
+            assert.match(await js(`document.querySelector('.oy-live [role=status]').textContent`), /登录/);
             await js(`document.querySelector('.oy-live [data-add]').click()`);
             assert.equal(await js(`document.querySelectorAll('.oy-live article').length`), 3);
             await js(`document.querySelector('.oy-live [data-remove]').click()`);
@@ -423,6 +441,37 @@ app.on('browser-window-created', (_event, window) => {
             window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
             window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
             await waitFor(window, `!document.querySelector('.oneyes-panel')`);
+            assert.equal(audioWrites, 0);
+            await js(`(()=>{
+                const node=window.testInterpreter=LiteGraph.createNode('OneYesInterpreter');
+                node.widgets.find(w=>w.name==='选择 OneYes 模型').callback();
+            })()`);
+            await waitFor(window, `[...document.querySelectorAll('.oneyes-models button')].some(button=>button.textContent==='gpt-6.2-sol')`);
+            assert.ok(await js(`[...document.querySelectorAll('.oneyes-models button')].some(button=>button.textContent==='deepseek-chat')`));
+            await js(`[...document.querySelectorAll('.oneyes-models button')].find(button=>button.textContent==='gpt-6.2-sol').click()`);
+            await js(`window.testInterpreter.widgets.find(w=>w.name==='打开同传控制台').callback()`);
+            await waitFor(window, `!!document.querySelector('.oy-live [data-start]')?.onclick`);
+            assert.equal(audioWrites, 0, 'Opening the template must not create keys');
+            await js(`(()=>{
+                const context = new AudioContext();
+                const silence = context.createMediaStreamDestination();
+                window.testSilence=context;
+                Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>silence.stream.clone()});
+            })()`);
+            for (let attempt=0; attempt<2; attempt++) {
+                await js(`document.querySelector('.oy-live [data-start]').click()`);
+                await waitFor(window, `document.querySelector('.oy-live [role=status]').textContent.includes('正在监听')`);
+                assert.equal(audioWrites, 1);
+                assert.equal((await js(`window.oneYesDesktop.state()`)).account.profiles.text, 9);
+                assert.doesNotMatch(await js(`document.body.textContent`), /test-secret/);
+                await js(`document.querySelector('.oy-live [data-start]').click()`);
+            }
+            await js(`(async()=>{
+                delete navigator.mediaDevices.getUserMedia;
+                await window.testSilence.close();
+                document.querySelector('.oy-live').close();
+            })()`);
+            await waitFor(window, `!document.querySelector('.oy-live')`);
             for (const [type, expected] of [['OneYesImage', 'gpt-image-2.5'], ['OneYesImageEdit', 'gpt-image-2.5'], ['OneYesDecision', 'jev-latest']]) {
                 await js(`(()=>{const node=LiteGraph.createNode('${type}');window.pickerNode=node;node.widgets.find(w=>w.name==='选择 OneYes 模型').callback()})()`);
                 await waitFor(window, `Boolean(document.querySelector('.oneyes-models button'))`);

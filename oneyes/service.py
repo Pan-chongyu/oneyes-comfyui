@@ -464,14 +464,14 @@ class OneYesClient:
                 results.append(image.copy())
         return results
 
-    async def text(self, model, prompt, system, temperature):
+    async def text(self, model, prompt, system, temperature, *, profile="text"):
         if model_kind(model) not in (None, "chat"):
             raise OneYesError("此模型不适用于文字生成，请点击“选择 OneYes 模型”，未提交生成")
         messages = []
         if system.strip():
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        value = await self.generate("text", "/chat/completions", {"model": model, "messages": messages, "temperature": temperature, "stream": False})
+        value = await self.generate(profile, "/chat/completions", {"model": model, "messages": messages, "temperature": temperature, "stream": False})
         choices = value.get("choices", [])
         if not choices or not isinstance(choices[0].get("message", {}).get("content"), str):
             raise OneYesError("此模型没有返回文字，请核对模型支持的文本接口")

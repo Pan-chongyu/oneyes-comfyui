@@ -38,11 +38,20 @@ function createEncryptedStore(directory, filename) {
 const profiles = Object.freeze(['default', 'image', 'text', 'claude', 'gemini', 'grok', 'video', 'jev', 'audio']);
 function createVault(directory) {
     const store = createEncryptedStore(directory, 'vault.json');
-    function validate(changes) {
-        if (!changes || typeof changes !== 'object' || Array.isArray(changes) || Object.entries(changes).some(([name, value]) => !profiles.includes(name) || typeof value !== 'string' || /[\r\n\0]/.test(value))) throw new Error('Key 设置无效');
+    function validate(changes, allowed = profiles) {
+        if (!changes || typeof changes !== 'object' || Array.isArray(changes) || Object.entries(changes).some(([name, value]) => !allowed.includes(name) || typeof value !== 'string' || /[\r\n\0]/.test(value))) throw new Error('Key 设置无效');
     }
     function assign(values, changes, accountId) {
         values._owners ||= {};
+        // A deliberate Key change invalidates the corresponding interpreter fallback.
+        if (['text', 'default', 'image'].some(name => name in changes)) {
+            delete values.interpreter_text;
+            delete values._owners.interpreter_text;
+        }
+        if ('audio' in changes || 'default' in changes) {
+            delete values.interpreter_audio;
+            delete values._owners.interpreter_audio;
+        }
         for (const [name, value] of Object.entries(changes)) {
             if (value.trim()) values[name] = value.trim(); else delete values[name];
             if (accountId && value.trim()) values._owners[name] = accountId; else delete values._owners[name];
@@ -55,6 +64,11 @@ function createVault(directory) {
         async saveAccount(accountId, changes) {
             validate(changes);
             if (!Number.isSafeInteger(accountId) || accountId <= 0) throw new Error('账户无效');
+            await store.update(values => assign(values, changes, accountId));
+        },
+        async saveInterpreter(accountId, changes) {
+            if (!Number.isSafeInteger(accountId) || accountId <= 0) throw new Error('账户无效');
+            validate(changes, ['interpreter_text', 'interpreter_audio']);
             await store.update(values => assign(values, changes, accountId));
         },
         clearAccount(exceptId) {

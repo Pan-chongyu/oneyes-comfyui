@@ -425,6 +425,162 @@ test('new Key uses only an available group and a fixed ComfyUI name', async t =>
     assert.equal(created, 1);
 });
 
+const speechGroup = { id: 25, name: '音频', platform: 'Grok' };
+const setup = { account_id: user.id, model: 'gpt-5.6-sol', missing: ['text', 'audio'] };
+const inventory = models => new Response(JSON.stringify({ data: models.map(id => ({ id })) }));
+
+test('interpreter creates only missing direct keys, persists scoped secrets, and clears them on logout', async t => {
+    const items = [], writes = [];
+    const f = await fixture(t, { fetcher(path, init) {
+        if (path === '/settings/public' || path === '/auth/logout') return json({});
+        if (path === '/auth/login') return json({ access_token: 'access', refresh_token: 'refresh', user });
+        if (path === '/groups/available') return json([group, speechGroup, { id: 7, platform: 'Grok', name: 'Video' }]);
+        if (path === '/keys' && init.method === 'GET') return json({ items, total: items.length });
+        if (path === '/keys') {
+            const body = JSON.parse(init.body);
+            writes.push({ body, headers: init.headers });
+            items.push({ ...key, id: items.length + 20, group: null, group_id: body.group_id, key: 'secret-' + body.group_id });
+            return json(items.at(-1));
+        }
+        if (path.startsWith('/keys/')) return json(items.find(item => path === '/keys/' + item.id));
+        if (path === '/v1/models') return inventory(init.headers.Authorization === 'Bearer secret-25' ? ['grok-tts', 'grok-stt'] : ['gpt-5.6-sol']);
+        throw Error('Unexpected request');
+    } });
+    await f.login();
+    await f.vault.save({ default: 'manual-default', text: 'manual-text', audio: 'manual-audio' });
+    const results = await Promise.all([f.account.call('interpreter-keys', setup), f.account.call('interpreter-keys', setup)]);
+    assert.deepEqual(writes.map(w => w.body.group_id), [5, 25]);
+    for (const { body, headers } of writes) {
+        assert.equal(body.name, 'ComfyUI_工作流');
+        assert.ok(body.client_request_id);
+        assert.equal(body.client_request_id, headers['Idempotency-Key']);
+    }
+    assert.doesNotMatch(JSON.stringify([results, f.account.state()]), /secret-/);
+    const store = createEncryptedStore(f.directory, 'vault.json');
+    const values = await store.read();
+    assert.equal(values.interpreter_audio, 'secret-25');
+    assert.equal(values.interpreter_text, 'secret-5');
+    assert.equal(values.text, 'manual-text');
+    assert.equal(values.audio, 'manual-audio');
+    assert.doesNotMatch(await readFile(path.join(f.directory, 'vault.json'), 'utf8'), /secret-|manual-/);
+    await f.account.call('logout');
+    const remaining = await store.read();
+    assert.equal(remaining.interpreter_audio, undefined);
+    assert.equal(remaining.interpreter_text, undefined);
+    assert.equal(remaining.default, 'manual-default');
+});
+
+test('interpreter checks model permissions before reusing account keys, skips video and uses no write', async t => {
+    const groups = [group, speechGroup, { id: 3, platform: 'grok', name: 'Video' }, { id: 4, name: 'VIP', platform: 'openai' }];
+    const items = groups.map(g => ({ ...key, group_id: g.id, group: g, id: g.id, key: 'secret-' + g.id }));
+    const lookups = [];
+    const f = await fixture(t, {
+        broker: async (operation, args, id) => {
+            if (operation === 'profile') return user;
+            assert.equal(id, user.id);
+            if (operation === 'groups') return groups;
+            if (operation === 'keys') return { total: items.length, items };
+            if (operation === 'key') { lookups.push(args.id); return items.find(item => item.id === args.id); }
+            throw Error('Unexpected write');
+        },
+        fetcher: (path, init) => {
+            assert.equal(path, '/v1/models');
+            assert.equal(init.method, 'GET');
+            const id = init.headers.Authorization.split('-').at(-1);
+            return inventory(id === '5' ? ['gpt-image-2'] : id === '4' ? ['gpt-5.6-sol'] : ['grok-tts', 'grok-stt']);
+        },
+    });
+    await f.account.call('reuse');
+    await f.account.call('interpreter-keys', setup);
+    assert.deepEqual(lookups, [5, 4, 25]);
+    await f.vault.save({ text: 'new manual' });
+    const values = await createEncryptedStore(f.directory, 'vault.json').read();
+    assert.equal(values.interpreter_audio, 'secret-25');
+    assert.equal(values.interpreter_text, undefined);
+});
+
+test('shared account only creates a missing audio key on interpreter start using the restricted broker operation', async t => {
+    const created = { ...key, id: 27, group: speechGroup, group_id: speechGroup.id, key: 'shared-secret' };
+    const writes = [];
+    const f = await fixture(t, {
+        broker: async (operation, args, accountId) => {
+            if (operation === 'profile') return user;
+            assert.equal(accountId, user.id);
+            if (operation === 'groups') return [group, speechGroup];
+            if (operation === 'keys') return { items: [key], total: 1 };
+            if (operation === 'key') return args.id === key.id ? key : created;
+            writes.push([operation, args]);
+            return created;
+        },
+        fetcher: () => inventory(['grok-tts', 'grok-stt']),
+    });
+    await f.account.call('reuse');
+    await f.account.call('auto-configure', { account_id: user.id });
+    assert.deepEqual(writes, []);
+    await assert.rejects(f.account.call('interpreter-keys', { ...setup, account_id: 88 }), /账号已变更/);
+    await assert.rejects(f.account.call('interpreter-keys', { ...setup, missing: ['video'] }), /同传模型/);
+    await f.account.call('interpreter-keys', { ...setup, missing: ['audio'] });
+    assert.deepEqual(writes, [['create_comfy_interpreter_key', { group_id: 25 }]]);
+    assert.equal((await createEncryptedStore(f.directory, 'vault.json').read()).interpreter_audio, 'shared-secret');
+});
+
+test('an offline model check cannot create credentials or replace a previous binding', async t => {
+    const f = await fixture(t, {
+        broker: async operation => {
+            if (operation === 'profile') return user;
+            if (operation === 'groups') return [group, speechGroup];
+            if (operation === 'keys') return { items: [key], total: 1 };
+            if (operation === 'key') return key;
+            throw Error('Unexpected write');
+        },
+        fetcher: () => { throw Error('offline'); },
+    });
+    await f.account.call('reuse');
+    await f.vault.saveInterpreter(user.id, { interpreter_audio: 'previous' });
+    await assert.rejects(f.account.call('interpreter-keys', setup), /无法连接/);
+    assert.equal((await createEncryptedStore(f.directory, 'vault.json').read()).interpreter_audio, 'previous');
+});
+
+test('stopping while the list loads cancels key creation, even before a queued logout runs', async t => {
+    const listing = Promise.withResolvers(), ready = Promise.withResolvers();
+    let writes = 0;
+    const f = await fixture(t, { broker: async operation => {
+        if (operation === 'profile') return user;
+        if (operation === 'groups') return [speechGroup];
+        if (operation === 'keys') { ready.resolve(); return listing.promise; }
+        writes++;
+        throw Error('Unexpected write');
+    } });
+    await f.account.call('reuse');
+    const pending = f.account.call('interpreter-keys', { ...setup, request_id: 'current', missing: ['audio'] });
+    await ready.promise;
+    await f.account.call('cancel-interpreter', { request_id: 'current' });
+    listing.resolve({ items: [], total: 0 });
+    await assert.rejects(pending, /同传已停止/);
+    assert.equal(writes, 0);
+});
+
+test('changing the shared account during model validation discards credentials before saving', async t => {
+    let identity = user;
+    const f = await fixture(t, {
+        broker: async operation => {
+            if (operation === 'profile') return identity;
+            if (operation === 'groups') return [group];
+            if (operation === 'keys') return { items: [key], total: 1 };
+            if (operation === 'key') return key;
+            throw Error('Unexpected write');
+        },
+        fetcher: () => { identity = { ...user, id: user.id + 1 }; return inventory([setup.model]); },
+    });
+    await f.account.call('reuse');
+    await f.vault.save({ audio: 'manual' });
+    await assert.rejects(f.account.call('interpreter-keys', { ...setup, missing: ['text'] }), /账号已切换/);
+    const stored = await createEncryptedStore(f.directory, 'vault.json').read();
+    assert.equal(stored.interpreter_text, undefined);
+    assert.equal(stored.audio, 'manual');
+    assert.equal(f.account.state().connected, false);
+});
+
 test('authenticated local broker works over real pipe/socket and rejects unsafe endpoints', async t => {
     const directory = await mkdtemp(path.join(tmpdir(), 'comfy-broker-'));
     const secret = randomBytes(32).toString('base64url');

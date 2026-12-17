@@ -13,7 +13,9 @@
 | GrokVideoNode | Grok 视频生成与任务查询 | Grok 视频，选择 Video 分组 |
 | ByteDanceTextToVideoNode、ByteDanceImageToVideoNode、ByteDanceFirstLastFrameNode | Seedance 文生视频、图生视频、首尾帧与原任务查询 | Grok 平台的 Video 分组 |
 
-另有 5 个 OneYes 节点，提供通用 Chat Completions、异步生图、参考图编辑、原图片任务取回和 JEV 决策。通用文字 Key 可使用 DeepSeek，与原版 ChatGPT 的 Responses 接口独立。
+另有 6 个 OneYes 节点，提供通用 Chat Completions、异步生图、参考图编辑、原图片任务取回、JEV 决策和麦克风多语同传。通用文字 Key 可使用 DeepSeek，与原版 ChatGPT 的 Responses 接口独立。
+
+「麦克风多语同传」可为每种语言绑定独立输出声卡。桌面版点击「开始同传」时会检查翻译模型和 Grok 音频分组的 `grok-stt`、`grok-tts` 权限，优先复用可用 Key。登录后可按需创建 `ComfyUI_工作流`，复用登录新建 Key 需要主客户端 v0.1.197 或以上。已手动配置的 Key 会保留。网络检查失败时，请恢复连接后重新开始。
 
 ## 按分组使用模型
 

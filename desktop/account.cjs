@@ -1,7 +1,15 @@
 const { brokerCall } = require('./account-broker.cjs');
+const { randomUUID } = require('node:crypto');
 
 const bases = ['https://oneyes.ai/api/v1', 'https://api.oneyes.ai/api/v1'];
 const KEY_NAME = 'ComfyUI_工作流';
+const INTERPRETER_KEYS = ['text', 'audio'];
+
+function interpreterGroup(role, model, group) {
+    if (role === 'audio') return nativeGroups.audio(group);
+    if (/^deepseek-/i.test(model)) return /^deepseek$/i.test(group.platform) && /^deepseek$/i.test(group.name);
+    return /^(gpt-|chatgpt-|o[134](?:-|$))/i.test(model) && /^openai$/i.test(group.platform) && /^s?vip$/i.test(group.name);
+}
 const nativeGroups = {
     claude: group => /^(anthropic|claude)$/i.test(group.platform),
     gemini: group => /^(gemini|google)$/i.test(group.platform),
@@ -41,13 +49,15 @@ function safeKey(key) {
 }
 function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogin }) {
     let session, access, challenge, connected = false, error = '', queue = Promise.resolve();
+    const pendingInterpreters = new Set();
     const view = () => ({ user: session?.user || null, source: session?.source, profiles: session?.profiles, connected, error, requires_2fa: Boolean(challenge) });
     async function raw(method, path, payload, token) {
         for (let index = 0; index < bases.length; index++) {
             let response;
             try {
                 response = await fetcher(bases[index] + path, {
-                    method, redirect: 'manual', signal: AbortSignal.timeout(30000), headers: { 'Content-Type': 'application/json', 'Accept-Language': 'zh-CN', ...(token ? { Authorization: 'Bearer ' + token, 'X-User-UI-Request': '1' } : {}) },
+                    method, redirect: 'manual', signal: AbortSignal.timeout(30000), headers: { 'Content-Type': 'application/json', 'Accept-Language': 'zh-CN', ...(token ? { Authorization: 'Bearer ' + token, 'X-User-UI-Request': '1' } : {}),
+                        ...(path === '/keys' && payload?.client_request_id ? { 'Idempotency-Key': payload.client_request_id } : {}) },
                     ...(method === 'GET' ? {} : { body: JSON.stringify(payload || {}) }),
                 });
             } catch {
@@ -117,12 +127,13 @@ function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogi
         if (!Array.isArray(values)) throw new Error('分组列表格式无效，请刷新');
         return values.map(safeGroup);
     }
-    async function key(id, { expectedGroupId, requireJev = false } = {}) {
+    async function key(id, { expectedGroupId, requireJev = false, interpreter = false } = {}) {
         if (!Number.isSafeInteger(id) || id <= 0) throw new Error('请选择有效的 Key');
         const value = session.source === 'desktop' ? await broker('key', { id }, session.user.id) : await request('GET', `/keys/${id}`);
         if (value?.id !== id || !usable(value) || typeof value.key !== 'string' || !value.key.trim() || /[\r\n\0]/.test(value.key)) throw new Error('Key 已删除、停用、过期或额度耗尽，请刷新列表');
         const groupId = value.group_id === undefined ? value.group?.id : value.group_id;
-        if (expectedGroupId != null && groupId !== undefined && groupId !== expectedGroupId) throw new Error('Key 分组已变化，请刷新列表并确认');
+        if (expectedGroupId != null && (interpreter || groupId !== undefined) && groupId !== expectedGroupId) throw new Error('Key 分组已变化，请刷新列表并确认');
+        if (interpreter && (value.user_id != null && value.user_id !== session.user.id || /[*•…]/.test(value.key))) throw new Error('同传 Key 不可用，请重新登录');
         if (requireJev) {
             const group = value.group?.id === groupId && value.group?.platform && value.group?.name
                 ? safeGroup(value.group) : (await groups()).find(item => item.id === groupId);
@@ -130,7 +141,95 @@ function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogi
         }
         return value.key;
     }
-    async function call(operation, args = {}) {
+    async function supportsInterpreter(secret, required) {
+        for (const base of bases) {
+            let response;
+            try {
+                response = await fetcher(new URL('/v1/models', base).href, {
+                    method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(30000),
+                    headers: { Authorization: 'Bearer ' + secret, Accept: 'application/json' },
+                });
+            } catch { continue; }
+            if (response.status === 401 || response.status === 403) return false;
+            if (response.status === 408 || response.status >= 500) continue;
+            if (!response.ok) throw new Error('无法核对同传模型权限，请稍后重试');
+            const result = await response.json().catch(() => null);
+            if (!Array.isArray(result?.data)) throw new Error('同传模型列表格式异常，请刷新后重试');
+            return required.every(model => result.data.some(item => item?.id === model));
+        }
+        throw new Error('无法连接 OneYes，请检查网络后重新开始同传');
+    }
+    async function interpreterKeys({ model, missing, account_id }, job) {
+        const ensureActive = () => {
+            if (job.cancelled || session.user?.id !== account_id) throw new Error('同传已停止或登录账号已变更');
+        };
+        ensureActive();
+        if (!connected || challenge) throw new Error('请先登录 OneYes 或重新连接主客户端');
+        if (typeof model !== 'string' || !model.trim() || !Array.isArray(missing) || !missing.length ||
+            missing.some(role => !INTERPRETER_KEYS.includes(role))) throw new Error('请选择有效的同传模型');
+        const available = await groups();
+        ensureActive();
+        const items = await listKeys();
+        const plans = [];
+        for (const role of new Set(missing)) {
+            ensureActive();
+            const allowed = available.filter(g => Number.isSafeInteger(g.id) && g.id > 0 && interpreterGroup(role, model, g));
+            const rank = g => role === 'audio' ? Number(g.id === 25) : Number(/^svip$/i.test(g.name));
+            allowed.sort((a, b) => rank(b) - rank(a) || a.id - b.id);
+            const required = role === 'audio' ? ['grok-stt', 'grok-tts'] : [model];
+            const title = role === 'audio' ? 'Grok 音频' : '翻译模型';
+            if (!allowed.length) throw new Error('没有匹配的' + title + '分组，请检查账号权限或手动配置 Key');
+            let secret, create;
+            for (const group of allowed) {
+                const candidates = items.filter(item => (item.group_id ?? item.group?.id) === group.id);
+                if (!candidates.length && (role !== 'audio' || group.id === 25 && group.name === '音频')) create ||= group;
+                const usableKeys = candidates.filter(usable).sort((a, b) => Number(b.name === KEY_NAME) - Number(a.name === KEY_NAME) || a.id - b.id);
+                for (const item of usableKeys) {
+                    ensureActive();
+                    const candidate = await key(item.id, { expectedGroupId: group.id, interpreter: true });
+                    ensureActive();
+                    if (await supportsInterpreter(candidate, required)) { secret = candidate; break; }
+                }
+                if (secret) break;
+            }
+            if (!secret && !create) throw new Error(title + ' Key 已失效或无模型权限，请在 OneYes 设置中更换 Key 或模型');
+            plans.push({ role, secret, create, required, title });
+        }
+        const changes = {};
+        for (const plan of plans) {
+            ensureActive();
+            if (!plan.secret) {
+                const group_id = plan.create.id;
+                let created;
+                if (session.source === 'desktop') {
+                    try { created = await broker('create_comfy_interpreter_key', { group_id }, session.user.id); }
+                    catch (failure) {
+                        if (/不支持的.*账户操作/.test(failure.message)) throw new Error('请更新 OneYes 客户端，或在本软件直接登录后开始同传');
+                        throw failure;
+                    }
+                } else {
+                    created = await request('POST', '/keys', { name: KEY_NAME, group_id, client_request_id: randomUUID() });
+                }
+                if (!Number.isSafeInteger(created?.id) || created.id <= 0 || created.group_id !== group_id || !usable(created)) {
+                    throw new Error('新建同传 Key 的结果待确认，请刷新账号后重试');
+                }
+                ensureActive();
+                plan.secret = await key(created.id, { expectedGroupId: group_id, interpreter: true });
+                if (!await supportsInterpreter(plan.secret, plan.required)) throw new Error(plan.title + '分组未提供所需模型，请检查账号权限');
+            }
+            changes['interpreter_' + plan.role] = plan.secret;
+        }
+        ensureActive();
+        if (session.source === 'desktop' && safeUser(await broker('profile')).id !== account_id) {
+            connected = false;
+            await vault.clearAccount();
+            throw new Error('主客户端账号已切换，请重新连接');
+        }
+        ensureActive();
+        await vault.saveInterpreter(account_id, changes);
+        return { configured: true };
+    }
+    async function call(operation, args = {}, job) {
         if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('账户参数无效');
         session ||= await store.read();
         if (operation === 'restore') {
@@ -182,6 +281,7 @@ function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogi
             return view();
         }
         if (!session.user || args.account_id !== session.user.id) throw new Error('登录账号已变更，请重新连接');
+        if (operation === 'interpreter-keys') return interpreterKeys(args, job);
         if (operation === 'catalog') return { groups: await groups(), keys: (await listKeys()).map(safeKey) };
         if (operation === 'auto-configure') {
             const configured = await vault.status();
@@ -248,7 +348,20 @@ function createAccount({ store, vault, fetcher, broker = brokerCall, websiteLogi
     return {
         state: view,
         call(operation, args) {
-            const next = queue.then(() => call(operation, args));
+            if (operation === 'cancel-interpreter') {
+                for (const job of pendingInterpreters) {
+                    if (args?.request_id && args.request_id === job.id) job.cancelled = true;
+                }
+                return Promise.resolve();
+            }
+            if (['logout', 'reuse', 'login', 'login-2fa', 'website-login'].includes(operation)) {
+                for (const job of pendingInterpreters) job.cancelled = true;
+            }
+            const job = operation === 'interpreter-keys' && { id: args?.request_id, cancelled: false };
+            if (job) pendingInterpreters.add(job);
+            const next = queue.then(() => call(operation, args, job)).finally(() => {
+                if (job) pendingInterpreters.delete(job);
+            });
             queue = next.catch(() => {});
             return next;
         },

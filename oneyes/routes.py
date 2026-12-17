@@ -8,7 +8,7 @@ from server import PromptServer
 
 from .service import OneYesClient, OneYesError, model_kind
 from .storage import PROFILES
-from .interpreter import register_interpreter
+from .interpreter import interpreter_models, register_interpreter
 
 
 client = OneYesClient()
@@ -75,6 +75,8 @@ async def models(request):
         nodes = model_nodes()
         if node_id and (node_id not in nodes or nodes[node_id][0] != profile):
             raise web.HTTPBadRequest()
+        if node_id == "OneYesInterpreter":
+            return web.json_response({"models": await interpreter_models(client)}, headers={"Cache-Control": "no-store"})
         result = await client.models(profile)
         if node_id:
             matches = nodes[node_id][1]

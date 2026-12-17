@@ -57,6 +57,10 @@ async function chooseModel(node) {
         const { models } = await request(`models/${profile}?node=${encodeURIComponent(node.comfyClass)}`);
         if (!panel.isConnected) return;
         if (!models.length) {
+            if (node.comfyClass === 'OneYesInterpreter' && window.oneYesDesktop) {
+                status.textContent = '尚未配置翻译模型。登录后可直接用模板默认模型开始同传，系统会自动匹配 Key。';
+                return;
+            }
             const group = {image: 'OpenAI', text: '文字', claude: 'Claude', gemini: 'Gemini', grok: 'Grok 图片', video: 'Grok / Video', jev: 'TypeSafe / JEV'}[profile];
             status.textContent = `没有适合此节点的模型。请在 OneYes 设置中检查 ${group} 分组的 Key。`;
             return;

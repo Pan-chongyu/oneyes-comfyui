@@ -64,13 +64,19 @@ class Vault:
                 else:
                     values.pop(name, None)
                 values.get("_owners", {}).pop(name, None)
+            for role, related in (("interpreter_audio", ("default", "audio")), ("interpreter_text", ("default", "image", "text"))):
+                if any(name in changes for name in related):
+                    values.pop(role, None)
+                    values.get("_owners", {}).pop(role, None)
             iv = secrets.token_bytes(12)
             encrypted = AESGCM(self.master()).encrypt(iv, json.dumps(values).encode(), None)
             write_json(self.directory / "vault.json", {"iv": base64.b64encode(iv).decode(), "data": base64.b64encode(encrypted).decode()})
 
     def key(self, profile):
         values = self.read()
-        value = values.get(profile) or values.get("default") or os.environ.get("ONEYES_API_KEY")
+        value = values.get(profile)
+        if not value and profile not in ("interpreter_audio", "interpreter_text"):
+            value = values.get("default") or os.environ.get("ONEYES_API_KEY")
         if not value:
             raise ValueError("请先打开 OneYes 设置并保存 API Key")
         return value
