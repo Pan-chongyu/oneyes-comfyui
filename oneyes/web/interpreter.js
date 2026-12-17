@@ -1,4 +1,4 @@
-import { channel, outputContext, waveFile } from './interpret-audio.mjs';
+import { channel, outputContext, speechQueue, waveFile } from './interpret-audio.mjs';
 
 let current;
 
@@ -185,10 +185,21 @@ export async function openInterpreter(node, dialog, request, api) {
             const options = { method: 'POST', signal, headers: { 'Content-Type': wav ? 'audio/wav' : 'application/json' },
                 body: wav ? waveFile(data) : JSON.stringify({ ...data, model }) };
             if (session) options.headers['X-OneYes-Interpreter'] = session;
-            if (action !== 'speak') return request('interpreter/' + action, options);
-            const response = await api.fetchApi('/oneyes/interpreter/speak', options);
-            if (!response.ok) throw new Error((await response.json()).error || '语音合成失败');
-            return response.arrayBuffer();
+            try {
+                if (action !== 'speak') return await request('interpreter/' + action, options);
+                const response = await api.fetchApi('/oneyes/interpreter/speak', options);
+                if (!response.ok) {
+                    const detail = await response.json().catch(() => ({}));
+                    throw Object.assign(new Error(detail.error || '语音合成失败'), { status: response.status });
+                }
+                return response.arrayBuffer();
+            } catch (error) {
+                if (session && !signal.aborted && [401, 402, 403, 409, 429].includes(error.status)) {
+                    settings.hidden = !desktop || error.status === 429;
+                    stop(problem(error));
+                }
+                throw error;
+            }
         };
         update();
         status.textContent = '正在检查同传 Key…';
@@ -242,21 +253,17 @@ export async function openInterpreter(node, dialog, request, api) {
             node.graph?.change();
             find('[data-source]').textContent = '';
             status.textContent = '正在监听 · ' + channels.length + ' 路译音';
-            let previous = Promise.resolve();
+            const listen = speechQueue(post, signal, (text, notice) => {
+                status.textContent = notice || '正在监听 · ' + channels.length + ' 路译音';
+                if (!text) return;
+                find('[data-source]').textContent = text;
+                channels.forEach(send => send(text));
+            }, error => stop(problem(error)));
             processor.port.onmessage = ({ data }) => {
                 if (signal.aborted) return;
                 if (typeof data === 'number') { meter.value = Math.min(1, data * 6); return; }
                 status.textContent = '正在识别…';
-                const speech = post('listen', data).catch(error => ({ error }));
-                previous = previous.then(async () => {
-                    const result = await speech;
-                    if (signal.aborted) return;
-                    if (result.error) return stop(problem(result.error));
-                    if (!result.text) { status.textContent = '正在监听…'; return; }
-                    find('[data-source]').textContent = result.text;
-                    status.textContent = '正在监听 · ' + channels.length + ' 路译音';
-                    channels.forEach(send => send(result.text));
-                });
+                listen(data);
             };
             capture.createMediaStreamSource(stream).connect(processor);
             await capture.resume();

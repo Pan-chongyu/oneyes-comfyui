@@ -1,13 +1,21 @@
 import io
 import unittest
 import wave
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from oneyes.interpreter import interpreter_models, register_interpreter
-from oneyes.service import OneYesError
+from oneyes.service import OneYesClient, OneYesError
+
+
+def microphone_wav():
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", ""))
+        wav.writeframes(bytes(32000))
+    return buf.getvalue()
 
 
 class InterpreterTests(unittest.IsolatedAsyncioTestCase):
@@ -91,17 +99,75 @@ class InterpreterTests(unittest.IsolatedAsyncioTestCase):
         self.client.request.assert_not_awaited()
 
     async def test_audio_and_translation_are_separate(self):
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as wav:
-            wav.setparams((1, 2, 16000, 0, "NONE", ""))
-            wav.writeframes(bytes(32000))
-        response = await self.server.post("/oneyes/interpreter/listen", data=buf.getvalue(), headers={"Content-Type": "audio/wav"})
+        response = await self.server.post("/oneyes/interpreter/listen", data=microphone_wav(), headers={"Content-Type": "audio/wav"})
         self.assertEqual(await response.json(), {"text": "你好"})
         self.client.connection.assert_awaited_once_with("audio", "grok-stt", key="test-audio")
-        self.assertEqual(self.client.request.await_args.args[1], "/stt")
+        self.assertEqual(self.client.request.await_args.args[1], "/audio/transcriptions")
         data = {"model": "deepseek-chat", "language": "英语", "text": "你好"}
         response = await self.server.post("/oneyes/interpreter/translate", json=data)
         self.assertEqual(await response.json(), {"text": "Hello"})
         response = await self.server.post("/oneyes/interpreter/translate", json={**data, "language": "invalid"})
         self.assertEqual(response.status, 400)
         self.client.text.assert_awaited_once()
+        self.assertEqual(self.client.text.await_args.args[3], 0.2)
+
+    async def test_transcription_wire_format_and_safe_rejection_recovery(self):
+        cases = [
+            (200, {"text": "first"}, None),
+            (400, {"error": {"code": "audio_request_failed", "message": "private-test-secret"}}, "speech_rejected"),
+            (200, {"text": "next"}, None),
+            (422, {"detail": "audio is too short"}, "speech_empty"),
+            (400, {"error": {"code": "no_speech_detected"}}, "speech_empty"),
+            (400, {"error": {"code": "audio_usage_unavailable"}}, None),
+            (400, {"error": {"message": "invalid API key private-test-secret"}}, None),
+            (400, {"error": {"code": "unsupported_audio_format"}}, None),
+            (401, {"error": {"message": "private-test-secret"}}, None),
+            (402, {}, None),
+            (403, {}, None),
+            (429, {}, None),
+        ]
+        calls = []
+
+        async def respond(request):
+            data = await request.post()
+            self.assertEqual(list(data), ["model", "response_format", "file"])
+            self.assertEqual(data["model"], "grok-stt")
+            self.assertEqual(data["response_format"], "json")
+            self.assertEqual(data["file"].content_type, "audio/wav")
+            self.assertEqual(data["file"].file.read(), microphone_wav())
+            status, body, _ = cases[len(calls)]
+            calls.append(status)
+            return web.json_response(body, status=status)
+
+        app = web.Application()
+        app.router.add_post("/v1/audio/transcriptions", respond)
+        upstream = TestServer(app)
+        await upstream.start_server()
+        self.addAsyncCleanup(upstream.close)
+        origin = str(upstream.make_url("/v1"))
+        self.client.connection.return_value = {"origin": origin}
+        self.client.request = OneYesClient.request.__get__(self.client)
+        with patch("oneyes.service.ORIGINS", (origin,)):
+            for status, body, code in cases:
+                response = await self.server.post("/oneyes/interpreter/listen", data=microphone_wav(), headers={"Content-Type": "audio/wav"})
+                result = await response.json()
+                self.assertEqual(response.status, status)
+                self.assertEqual(result.get("code"), code)
+                self.assertNotIn("private-test-secret", str(result))
+                if status == 200:
+                    self.assertEqual(result, body)
+                else:
+                    self.assertIn("语音识别", result["error"])
+        self.assertEqual(len(calls), len(cases))
+
+    async def test_gpt_translation_keeps_selected_model_without_forced_sampling(self):
+        self.client.text = OneYesClient.text.__get__(self.client)
+        self.client.generate = AsyncMock(return_value={"choices": [{"message": {"content": "こんにちは"}}]})
+        data = {"model": "gpt-6.3-astra", "language": "日语", "text": "Hello"}
+        response = await self.server.post("/oneyes/interpreter/translate", json=data)
+        self.assertEqual(await response.json(), {"text": "こんにちは"})
+        self.client.generate.assert_awaited_once()
+        payload = self.client.generate.await_args.args[2]
+        self.assertEqual(payload["model"], data["model"])
+        self.assertNotIn("temperature", payload)
+        self.assertIn("日语", payload["messages"][0]["content"])

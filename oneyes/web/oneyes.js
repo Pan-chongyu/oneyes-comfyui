@@ -8,7 +8,7 @@ async function request(path, options) {
     const response = await api.fetchApi(`/oneyes/${path}`, options);
     if (!response.ok && !response.headers.get('Content-Type')?.includes('application/json')) throw new Error('OneYes 本机连接未就绪，请关闭并重新打开软件');
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "连接失败，请检查设置后重试");
+    if (!response.ok) throw Object.assign(new Error(data.error || "连接失败，请检查设置后重试"), { status: response.status, code: data.code });
     return data;
 }
 

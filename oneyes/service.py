@@ -23,9 +23,10 @@ FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 
 
 class OneYesError(RuntimeError):
-    def __init__(self, message, status=0):
+    def __init__(self, message, status=0, *, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def model_kind(model):
@@ -46,6 +47,35 @@ def model_kind(model):
 
 def safe_error(status):
     return {401: "API Key 无效，请检查 OneYes 设置", 403: "Key 没有访问此模型的权限，请检查 Key 分组", 402: "余额不足，请前往 OneYes 充值", 429: "请求过多，请稍后再试", 404: "当前接口或模型不可用，请刷新模型列表或检查分组"}.get(status, f"OneYes 请求失败（HTTP {status}），请在官网检查原任务")
+
+
+async def speech_error(response):
+    # Match known causes locally. Never pass an upstream message or user data through to the UI.
+    try:
+        body = await response.json(content_type=None)
+    except (ValueError, RecursionError):
+        body = {}
+    fields = []
+    if isinstance(body, dict):
+        for item in (body, body.get("error")):
+            if isinstance(item, dict):
+                fields.extend(item.get(name) for name in ("code", "type", "message", "detail"))
+            elif isinstance(item, str):
+                fields.append(item)
+    reason = " ".join(value for value in fields if isinstance(value, str)).lower().replace("_", " ").replace("-", " ")
+    status = response.status
+    if any(term in reason for term in ("audio outcome unknown", "audio usage unavailable")):
+        return OneYesError("本段处理结果未确认，请先在 OneYes 核对用量", status)
+    if any(term in reason for term in ("quota", "insufficient balance", "insufficient credit", "余额不足", "额度不足")):
+        return OneYesError("音频额度不足，请检查余额和 Key 限额", status)
+    if any(term in reason for term in ("api key", "unauthorized", "permission", "forbidden", "model not found", "invalid model", "权限", "分组")):
+        return OneYesError("请检查 Grok 音频分组的 Key 和识别权限", status)
+    if any(term in reason for term in ("no speech", "silence detected", "audio too short", "audio is too short",
+                                       "audio file is too short", "audio duration is too short", "未检测到语音", "音频过短", "语音过短")):
+        return OneYesError("未听清这段语音，请靠近麦克风说话", status, code="speech_empty")
+    if any(term in reason for term in ("unsupported format", "unsupported audio", "invalid audio format", "missing file", "file is required", "sample rate")):
+        return OneYesError("音频格式未被接受，请重新选择麦克风", status)
+    return OneYesError(f"本段识别被拒绝（HTTP {status}）", status, code="speech_rejected")
 
 
 def retry_after(value):
@@ -117,6 +147,8 @@ class OneYesClient:
         async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
             async with session.request("POST" if payload is not None or multipart is not None else "GET", origin + path, headers=headers, json=payload, data=multipart, allow_redirects=False) as response:
                 if not 200 <= response.status < 300:
+                    if path == "/audio/transcriptions" and response.status in (400, 422):
+                        raise await speech_error(response)
                     raise OneYesError(safe_error(response.status), response.status)
                 try:
                     return await response.json(), retry_after(response.headers.get("Retry-After"))
@@ -471,7 +503,10 @@ class OneYesClient:
         if system.strip():
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        value = await self.generate(profile, "/chat/completions", {"model": model, "messages": messages, "temperature": temperature, "stream": False})
+        payload = {"model": model, "messages": messages, "stream": False}
+        if temperature is not None:
+            payload["temperature"] = temperature
+        value = await self.generate(profile, "/chat/completions", payload)
         choices = value.get("choices", [])
         if not choices or not isinstance(choices[0].get("message", {}).get("content"), str):
             raise OneYesError("此模型没有返回文字，请核对模型支持的文本接口")

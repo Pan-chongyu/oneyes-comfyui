@@ -1,5 +1,7 @@
 export function waveFile(samples) {
-    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    // Pad very short utterances with silence without waiting for another capture or reusing old samples.
+    const frames = samples.length && Math.max(16000, samples.length);
+    const buffer = new ArrayBuffer(44 + frames * 2);
     const view = new DataView(buffer);
     const tag = (offset, text) => new Uint8Array(buffer, offset, 4).set(new TextEncoder().encode(text));
     tag(0, 'RIFF');
@@ -14,7 +16,7 @@ export function waveFile(samples) {
     view.setUint16(32, 2, true);
     view.setUint16(34, 16, true);
     tag(36, 'data');
-    view.setUint32(40, samples.length * 2, true);
+    view.setUint32(40, frames * 2, true);
     samples.forEach((s, i) => view.setInt16(44 + 2 * i, Math.max(-32768, Math.min(32767, s * 32768)), true));
     return buffer;
 }
@@ -29,6 +31,33 @@ export async function outputContext(deviceId) {
         await context.close();
         throw error;
     }
+}
+
+// Start recognition immediately, but deliver both failures and transcripts in capture order.
+export function speechQueue(post, signal, receive, fail) {
+    let tail = Promise.resolve();
+    let rejected = false;
+    return samples => {
+        if (signal.aborted) return tail;
+        const speech = post('listen', samples).catch(error => ({ error }));
+        tail = tail.then(async () => {
+            const { text, error } = await speech;
+            if (signal.aborted) return;
+            if (!error) {
+                rejected = false;
+                return receive(text);
+            }
+            if (error.code === 'speech_empty') {
+                rejected = false;
+                return receive('', '未听清，已跳过本段 · 正在监听');
+            }
+            if (error.code !== 'speech_rejected') return fail(error);
+            if (rejected) return fail(new Error('语音识别连续失败，请检查麦克风和音频分组后重新开始'));
+            rejected = true;
+            receive('', '本段识别失败，已跳过 · 正在监听');
+        });
+        return tail;
+    };
 }
 
 // The next phrase can be translated while the previous one plays.
