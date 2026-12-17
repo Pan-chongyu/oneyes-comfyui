@@ -60,7 +60,7 @@ test('a short ending across the duration boundary is preserved without opening t
 });
 
 test('two live destinations play PCM on arrival without waiting for turn completion or the other output', async t => {
-    const open = [], played = [], captions = [], errors = [];
+    const open = [], played = [], captions = [], errors = [], notices = [];
     const previous = Object.getOwnPropertyDescriptors(globalThis);
     t.after(() => {
         for (const name of ['location', 'WebSocket']) {
@@ -81,6 +81,7 @@ test('two live destinations play PCM on arrival without waiting for turn complet
     const controller = new AbortController();
     const create = language => liveChannel({
         language, signal: controller.signal, session: 'ephemeral',
+        notice: value => notices.push([language, value]),
         fail: error => errors.push(error), caption: text => captions.push([language, text]), source() {},
         context: {
             currentTime: 5, destination: language,
@@ -112,10 +113,22 @@ test('two live destinations play PCM on arrival without waiting for turn complet
     assert.ok(Math.abs(played[1][1] - played[0][1] - 0.1) < 1e-6);
     open[0].event(new Int16Array([-8192]).buffer);
     assert.deepEqual(played.map(([id, , value]) => [id, value]), [['英语', 0.5], ['英语', 0.5], ['日语', -0.25]]);
+    open[1].event({ type: 'recovering' });
+    assert.match(notices.at(-1)[1], /正在恢复/);
+    open[1].event({ type: 'resumed' });
+    assert.match(notices.at(-1)[1], /已恢复/);
+    open[1].event({ type: 'translation', delta: 'Next' });
+    assert.deepEqual(captions.at(-1), ['英语', 'Next']);
+    assert.deepEqual(notices.at(-1), ['英语', '']);
+    open[1].event({ type: 'done' });
+    open[1].event({ type: 'done' });
+    assert.match(notices.at(-1)[1], /未收到译音/);
+    open[1].event(audio);
+    assert.deepEqual(notices.at(-1), ['英语', '']);
     controller.abort();
     open[1].event(audio);
     sends.forEach(send => send('commit'));
-    assert.equal(played.length, 3);
+    assert.equal(played.length, 4);
     assert.ok(open.every(socket => socket.readyState === 3 && socket.sent.length === 2));
     assert.deepEqual(errors, []);
 });

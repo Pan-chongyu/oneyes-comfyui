@@ -27,21 +27,37 @@ from PIL import Image
 from oneyes.routes import client
 from oneyes.realtime import VoiceRelay
 import asyncio
+import json
+from aiohttp import WSMessage, WSMsgType
 async def local_voice(self, origin, model, key):
     assert key == "sk-speech-test-secret" and model == "grok-voice-3.0"
     assert self.source_language == "中文"
+    reconnected = self.started
     class FakeVoice:
+        replies = asyncio.Queue()
+        turn = 0
+        def __aiter__(self):
+            return self
+        async def __anext__(self):
+            return WSMessage(WSMsgType.TEXT, json.dumps(await self.replies.get()), "")
         async def send_json(_, data):
+            if data["type"] == "session.update":
+                await _.replies.put({"type": "session.updated"})
             if data["type"] == "response.create":
-                await self.local.send_json({"type": "source", "text": "Hello"})
-                await self.local.send_json({"type": "translation", "delta": self.language + "译音"})
-                await self.local.send_bytes(bytes(4800))
-                self.responding = False
-                await self.local.send_json({"type": "done"})
-    self.remote = FakeVoice()
-    self.ready = True
-    await self.local.send_json({"type": "ready"})
-    await asyncio.Event().wait()
+                _.turn += 1
+                if reconnected and _.turn == 2:
+                    await _.replies.put({"type": "error"})
+                    return
+                source = "Still listening" if self.language == "日语" and _.turn >= 5 else "Hello"
+                label = self.language + ("恢复译音" if reconnected else str(_.turn) + "译音")
+                await _.replies.put({"type": "conversation.item.input_audio_transcription.completed", "transcript": source})
+                await _.replies.put({"type": "response.output_audio_transcript.delta", "delta": label})
+                await _.replies.put({"type": "response.output_audio.delta", "delta": base64.b64encode(bytes(4800)).decode()})
+                await _.replies.put({"type": "response.output_audio.done"})
+                if self.language == "英语" and _.turn == 2:
+                    return  # Lose the final event on one live channel.
+                await _.replies.put({"type": "response.done", "response": {"status": "completed"}})
+    await self.exchange(FakeVoice())
 VoiceRelay.connect = local_voice
 buffer = BytesIO()
 Image.new('RGB', (17, 23), 'blue').save(buffer, 'PNG')
@@ -506,6 +522,12 @@ app.on('browser-window-created', (_event, window) => {
             await js(`window.testTone.start()`);
             await waitFor(window, `[...document.querySelectorAll('.oy-live article output')].every(el => el.textContent.endsWith('译音'))`);
             assert.equal(await js(`document.querySelector('.oy-live [data-source]').textContent`), 'Hello');
+            await waitFor(window, `document.querySelector('.oy-live article output').textContent === '英语恢复译音'`);
+            await waitFor(window, `document.querySelector('.oy-live [data-voice-state]').textContent.includes('该路已停止')`);
+            await waitFor(window, `document.querySelector('.oy-live [data-source]').textContent === 'Still listening'`);
+            assert.match(await js(`document.querySelector('.oy-live [role=status]').textContent`), /1 路实时译音/);
+            assert.match(await js(`document.querySelectorAll('.oy-live article output')[1].textContent`), /^日语\d+译音$/);
+            assert.equal(audioWrites, 1, 'Voice recovery uses the existing Key');
             assert.equal(await js(`window.testTracks[0].readyState`), 'live');
             await js(`window.testTone.stop();document.querySelector('.oy-live [data-start]').click()`);
             assert.equal(await js(`window.testTracks[0].readyState`), 'ended');

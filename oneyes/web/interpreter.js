@@ -136,7 +136,7 @@ export async function openInterpreter(node, dialog, request, api) {
 
     function addRow(name) {
         const row = document.createElement('article');
-        row.innerHTML = `<section><select aria-label="目标语言" data-language></select><select aria-label="输出声卡" data-output></select><button data-test>试听</button><button data-remove>移除</button></section><output></output>`;
+        row.innerHTML = `<section><select aria-label="目标语言" data-language></select><select aria-label="输出声卡" data-output></select><button data-test>试听</button><button data-remove>移除</button></section><output></output><small data-voice-state class="notice" aria-live="polite"></small>`;
         const target = row.querySelector('[data-language]');
         for (const lang of supported) target.add(new Option(lang, lang));
         target.value = name;
@@ -168,6 +168,7 @@ export async function openInterpreter(node, dialog, request, api) {
     function stop(message = '已停止采集和播放') {
         active?.abort();
         active = processor = null;
+        for (const notice of rows.querySelectorAll('[data-voice-state]')) notice.textContent = '';
         meter.value = 0;
         status.textContent = message;
         if (supported) update();
@@ -250,7 +251,7 @@ export async function openInterpreter(node, dialog, request, api) {
         signal.onabort = () => {
             processor?.port.close();
             processor?.disconnect();
-            contexts.forEach(ctx => ctx.close());
+            for (const ctx of contexts) if (ctx.state !== 'closed') ctx.close();
         };
         const post = async (action, data) => {
             signal.throwIfAborted();
@@ -315,7 +316,12 @@ export async function openInterpreter(node, dialog, request, api) {
                 contexts.push(ctx);
                 const caption = row.querySelector('output');
                 caption.textContent = '';
-                outputs.push({ context: ctx, language: language(row), caption: value => { caption.textContent = value; } });
+                const notice = row.querySelector('[data-voice-state]');
+                outputs.push({
+                    context: ctx, language: language(row),
+                    caption: value => { caption.textContent = value; },
+                    notice: value => { notice.textContent = value; },
+                });
             }
             const capture = new AudioContext({ sampleRate: 16000 });
             contexts.push(capture);
@@ -332,10 +338,22 @@ export async function openInterpreter(node, dialog, request, api) {
             find('[data-source]').textContent = '';
             const fail = error => { if (!signal.aborted) stop(problem(error)); };
             if (realtime) status.textContent = '正在连接 ' + list.length + ' 路实时语音…';
+            const running = new Set(outputs);
+            const listening = () => '正在监听 · ' + running.size + (realtime ? ' 路实时译音' : ' 路译音');
             const channels = realtime
-                ? await Promise.all(outputs.map((destination, i) => liveChannel({
-                    ...destination, session, signal, fail,
-                    source: text => { if (i === 0) find('[data-source]').textContent = text; },
+                ? await Promise.all(outputs.map(destination => liveChannel({
+                    ...destination, session, signal,
+                    source: text => {
+                        if (running.values().next().value === destination) find('[data-source]').textContent = text;
+                    },
+                    fail: error => {
+                        if (signal.aborted) return;
+                        running.delete(destination);
+                        if (!running.size) return fail(error);
+                        destination.context.close();
+                        destination.notice('该路已停止 · ' + problem(error));
+                        status.textContent = listening();
+                    },
                 })))
                 : outputs.map(dest => channel(dest.context, dest.language, post, dest.caption, signal));
             signal.throwIfAborted();
@@ -343,9 +361,9 @@ export async function openInterpreter(node, dialog, request, api) {
             processor.onprocessorerror = () => fail(new Error('麦克风处理异常，请重新开始同传'));
             threshold.oninput();
             saveTargets();
-            status.textContent = '正在监听 · ' + channels.length + (realtime ? ' 路实时译音' : ' 路译音');
+            status.textContent = listening();
             const listen = realtime ? packet => channels.forEach(send => send(packet)) : speechQueue(post, signal, (text, notice) => {
-                status.textContent = notice || '正在监听 · ' + channels.length + ' 路译音';
+                status.textContent = notice || listening();
                 if (!text) return;
                 find('[data-source]').textContent = text;
                 channels.forEach(send => send(text));
