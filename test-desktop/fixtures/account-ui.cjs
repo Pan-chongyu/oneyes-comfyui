@@ -462,6 +462,7 @@ app.on('browser-window-created', (_event, window) => {
             assert.equal(audioWrites, 0);
             await js(`(()=>{
                 const node=window.testInterpreter=LiteGraph.createNode('OneYesInterpreter');
+                window.comfyAPI.app.app.graph.add(node);
                 node.widgets.find(w=>w.name==='选择 OneYes 模型').callback();
             })()`);
             await waitFor(window, `[...document.querySelectorAll('.oneyes-models button')].some(button=>button.textContent==='gpt-6.2-sol')`);
@@ -521,8 +522,63 @@ app.on('browser-window-created', (_event, window) => {
             await js(`(async()=>{
                 delete navigator.mediaDevices.getUserMedia;
                 await window.testSilence.close();
+                const panel=document.querySelector('.oy-live');
+                const choose=(selector,value)=>{
+                    const el=panel.querySelector(selector);
+                    el.value=value;
+                    el.dispatchEvent(new Event('change',{bubbles:true}));
+                };
+                const mic={kind:'audioinput',deviceId:'test-mic-39',label:'Mic 39'};
+                const cable={kind:'audiooutput',deviceId:'test-cable-39',label:'Cable 39'};
+                const devices=navigator.mediaDevices;
+                const old=Promise.withResolvers();
+                let first=true;
+                Object.defineProperty(devices,'enumerateDevices',{configurable:true,value:async()=>{
+                    if(first){first=false;return old.promise;}
+                    return [mic,cable];
+                }});
+                devices.dispatchEvent(new Event('devicechange'));
+                devices.dispatchEvent(new Event('devicechange'));
+                window.finishDeviceScan=()=>old.resolve([]);
+                window.changeInterpreter=choose;
+            })()`);
+            await waitFor(window, `!!document.querySelector('.oy-live [data-output] option[value="test-cable-39"]')`);
+            await js(`(()=>{
+                const set=window.changeInterpreter;
+                set('[data-input]','test-mic-39');
+                set('[data-language]','法语');
+                set('[data-output]','test-cable-39');
+                window.finishDeviceScan();
+            })()`);
+            assert.equal(await js(`document.querySelector('.oy-live [data-start]').disabled`), false);
+            assert.equal(await js(`window.testInterpreter.widgets.find(w=>w.name==='languages').value`), '法语,日语');
+            await js(`document.querySelector('.oy-live').close()`);
+            await waitFor(window, `!document.querySelector('.oy-live')`);
+            await js(`window.testInterpreter.widgets.find(w=>w.name==='打开同传控制台').callback()`);
+            await waitFor(window, `!!document.querySelector('.oy-live [data-start]')?.onclick && !document.querySelector('.oy-live [data-start]').disabled`);
+            assert.deepEqual(await js(`['data-input','data-output','data-language','data-mode'].map(key=>document.querySelector('.oy-live ['+key+']').value)`), ['test-mic-39','test-cable-39','法语','sentence']);
+            await js(`(()=>{
+                delete navigator.mediaDevices.enumerateDevices;
+                delete window.changeInterpreter;
+                delete window.finishDeviceScan;
                 document.querySelector('.oy-live').close();
             })()`);
+            await waitFor(window, `!document.querySelector('.oy-live')`);
+            const savedInterpreter=await js(`(async()=>{
+                const app=window.comfyAPI.app.app;
+                const graph=JSON.stringify(app.graph.serialize());
+                await app.loadGraphData(JSON.parse(graph));
+                const restored=app.graph._nodes.find(n=>n.type==='OneYesInterpreter');
+                window.testInterpreter=restored;
+                return {graph, languages:restored.widgets.find(w=>w.name==='languages').value, source:restored.widgets.find(w=>w.name==='source_language').value};
+            })()`);
+            assert.doesNotMatch(savedInterpreter.graph, /test-mic-39|test-cable-39|test-secret/);
+            assert.equal(savedInterpreter.languages, '法语,日语');
+            assert.equal(savedInterpreter.source, '中文');
+            await js(`window.testInterpreter.widgets.find(w=>w.name==='打开同传控制台').callback()`);
+            await waitFor(window, `!!document.querySelector('.oy-live [data-start]')?.onclick`);
+            assert.deepEqual(await js(`['data-input','data-output','data-source-language','data-mode'].map(key=>document.querySelector('.oy-live ['+key+']').value)`), ['','','中文','sentence']);
+            await js(`document.querySelector('.oy-live').close()`);
             await waitFor(window, `!document.querySelector('.oy-live')`);
             for (const [type, expected] of [['OneYesImage', 'gpt-image-2.5'], ['OneYesImageEdit', 'gpt-image-2.5'], ['OneYesDecision', 'jev-latest']]) {
                 await js(`(()=>{const node=LiteGraph.createNode('${type}');window.pickerNode=node;node.widgets.find(w=>w.name==='选择 OneYes 模型').callback()})()`);

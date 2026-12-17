@@ -164,6 +164,7 @@ class InterpreterSession:
 
 def register_interpreter(routes, client, authorize):
     current = None
+    latest_check = None
 
     def active_config(request, role, model=None):
         session_id = request.headers.get("X-OneYes-Interpreter")
@@ -199,7 +200,7 @@ def register_interpreter(routes, client, authorize):
 
     @routes.post("/oneyes/interpreter/{action}")
     async def interpret(request):
-        nonlocal current
+        nonlocal current, latest_check
         authorize(request)
         action = request.match_info["action"]
         try:
@@ -236,12 +237,17 @@ def register_interpreter(routes, client, authorize):
                         targets = data.get("languages")
                         if not isinstance(targets, list) or not targets or any(lang not in LANGUAGES for lang in targets) or len(set(targets)) != len(targets):
                             raise OneYesError("请选择不同的译音语言")
+                    # A stopped request can finish its model lookup after a newer start.
+                    ticket = latest_check = object()
+                    if realtime_mode:
                         model, origin, bindings = await find_voice(client)
                         missing = [] if bindings else ["audio"]
                     else:
                         origin, targets = None, ()
                         bindings = await find_profiles(client, model)
                         missing = [role for role in ("text", "audio") if role not in bindings]
+                    if ticket is not latest_check:
+                        raise OneYesError("已切换同传配置，请使用最新会话", 409)
                     if missing:
                         if data.get("prepare") is not True:
                             if realtime_mode:

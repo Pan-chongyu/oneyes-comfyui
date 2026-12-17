@@ -1,6 +1,7 @@
 import { channel, liveChannel, outputContext, speechQueue, waveFile } from './interpret-audio.mjs';
 
 let current;
+const deviceSelections = new WeakMap();
 
 export async function openInterpreter(node, dialog, request, api) {
     if (current?.open) return current.focus();
@@ -9,6 +10,8 @@ export async function openInterpreter(node, dialog, request, api) {
     const model = node.widgets.find(w => w.name === 'model').value;
     const targets = node.widgets.find(w => w.name === 'languages');
     const sourceWidget = node.widgets.find(w => w.name === 'source_language');
+    const selected = deviceSelections.get(node) ?? { mic: '', outputs: new Map() };
+    deviceSelections.set(node, selected);
     const body = document.createElement('div');
     panel.append(body);
     body.innerHTML = `<style>
@@ -27,7 +30,7 @@ export async function openInterpreter(node, dialog, request, api) {
         .oy-live footer{border-top:1px solid #8883;margin-top:14px;padding-top:6px}
         .oy-live input[type=range]{width:110px;margin:0;padding:0}
         .oy-live .language-settings{flex-wrap:wrap}
-        .oy-live .language-settings label{display:flex;align-items:center;gap:8px;white-space:nowrap}
+        .oy-live .language-settings label{display:flex;align-items:center;gap:8px;white-space:nowrap;margin:0}
         .oy-live .language-settings small{margin-left:auto}
         @media(max-width:530px){.oy-live section{flex-wrap:wrap}.oy-live article select:last-of-type{flex-basis:100%;order:3}}
     </style>
@@ -53,12 +56,13 @@ export async function openInterpreter(node, dialog, request, api) {
     const meter = find('meter'), threshold = find('input'), devices = navigator.mediaDevices;
     const desktop = window.oneYesDesktop, settings = find('[data-settings]');
     const mode = find('[data-mode]');
+    if (node.properties?.interpreterMode === 'sentence') mode.value = 'sentence';
     const sourceLanguage = find('[data-source-language]');
     settings.onclick = () => { panel.close(); desktop.openSettings('account'); };
     const rowsList = () => [...rows.children];
     const output = row => row.querySelector('[data-output]');
     const language = row => row.querySelector('[data-language]').value;
-    let supported, hardware = [], active, processor, refreshing = false;
+    let supported, hardware = [], active, processor, refreshing = false, deviceRequest;
     const lifetime = new AbortController();
     const problem = error => ({
         NotAllowedError: '请在系统隐私设置中允许麦克风和音频设备访问',
@@ -68,6 +72,24 @@ export async function openInterpreter(node, dialog, request, api) {
     })[error.name] || error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
 
     const unavailable = select => !select.selectedOptions[0] || select.selectedOptions[0].disabled;
+
+    function saveTargets() {
+        const list = rowsList();
+        const names = list.map(language);
+        if (new Set(names).size !== names.length) return;
+        for (const row of list) selected.outputs.set(language(row), output(row).value);
+        const value = names.join(',');
+        if (targets.value === value) return;
+        targets.value = value;
+        targets.callback?.(targets.value);
+        node.graph?.change();
+    }
+
+    function nextLanguage() {
+        const used = new Set(rowsList().map(language));
+        const available = supported.filter(name => !used.has(name));
+        return available.find(name => name !== sourceLanguage.value) ?? available[0];
+    }
 
     function update() {
         const list = rowsList();
@@ -82,7 +104,13 @@ export async function openInterpreter(node, dialog, request, api) {
         const duplicate = new Set(names).size !== names.length;
         const mixed = new Set(list.map(row => output(row).value)).size !== list.length;
         const disconnected = unavailable(mic) || list.some(row => unavailable(output(row)));
-        find('[data-warning]').textContent = disconnected ? '设备已断开，请重新连接或选择其他设备' : duplicate ? '请为每路选择不同的语言' : mixed ? '多路译音使用同一声卡会混音，请按需分配独立输出。' : '';
+        const warnings = [];
+        if (disconnected) warnings.push('设备已断开，请重新连接或选择其他设备');
+        if (!list.length) warnings.push('请添加目标语言');
+        if (duplicate) warnings.push('请为每路选择不同的语言');
+        if (names.includes(sourceLanguage.value)) warnings.push('输入和部分输出语言相同，该路也会计费');
+        if (mixed) warnings.push('多路译音使用同一声卡会混音，请按需分配独立输出');
+        find('[data-warning]').textContent = warnings.join('。');
         start.disabled = refreshing || !active && (!list.length || duplicate || disconnected);
         add.disabled = Boolean(active) || list.length >= supported.length;
         for (const element of body.querySelectorAll('select,article button,[data-refresh]')) element.disabled = Boolean(active);
@@ -112,8 +140,14 @@ export async function openInterpreter(node, dialog, request, api) {
         const target = row.querySelector('[data-language]');
         for (const lang of supported) target.add(new Option(lang, lang));
         target.value = name;
-        populate(output(row), 'audiooutput');
-        row.querySelector('[data-remove]').onclick = () => { row.remove(); update(); };
+        const sink = output(row);
+        populate(sink, 'audiooutput', selected.outputs.get(name) ?? '');
+        sink.onchange = saveTargets;
+        target.onchange = () => {
+            populate(sink, 'audiooutput', selected.outputs.get(language(row)) ?? sink.value);
+            saveTargets();
+        };
+        row.querySelector('[data-remove]').onclick = () => { row.remove(); saveTargets(); update(); };
         row.querySelector('[data-test]').onclick = async () => {
             let ctx;
             try {
@@ -129,7 +163,6 @@ export async function openInterpreter(node, dialog, request, api) {
             } catch (error) { status.textContent = problem(error); await ctx?.close(); }
         };
         rows.append(row);
-        update();
     }
 
     function stop(message = '已停止采集和播放') {
@@ -141,14 +174,19 @@ export async function openInterpreter(node, dialog, request, api) {
     }
 
     async function listDevices() {
-        const next = await devices.enumerateDevices();
-        if (!panel.open) return;
+        const request = deviceRequest = {};
+        let next;
+        try {
+            next = await devices.enumerateDevices();
+        } catch (error) {
+            if (request === deviceRequest && panel.open) throw error;
+            return;
+        }
+        if (!panel.open || request !== deviceRequest) return;
         hardware = next;
         const missing = (id, kind) => id && !next.some(d => d.deviceId === id && d.kind === kind);
-        if (active) {
-            if (missing(mic.value, 'audioinput') || rowsList().some(row => missing(output(row).value, 'audiooutput'))) {
-                stop();
-            } else return;
+        if (active && (missing(mic.value, 'audioinput') || rowsList().some(row => missing(output(row).value, 'audiooutput')))) {
+            stop('音频设备已断开，同传已停止');
         }
         populate(mic, 'audioinput');
         for (const row of rowsList()) populate(output(row), 'audiooutput');
@@ -164,6 +202,12 @@ export async function openInterpreter(node, dialog, request, api) {
         if (!devices?.getUserMedia || !AudioContext.prototype.setSinkId) throw new Error('请使用最新版 OneYes ComfyUI 桌面版选择独立声卡');
         supported = await request('interpreter');
         if (!panel.open) return;
+        populate(mic, 'audioinput', selected.mic);
+        mic.onchange = () => { selected.mic = mic.value; };
+        mode.onchange = () => {
+            node.properties.interpreterMode = mode.value;
+            node.graph?.change();
+        };
         for (const language of supported) sourceLanguage.add(new Option(language, language));
         if (supported.includes(sourceWidget?.value)) sourceLanguage.value = sourceWidget.value;
         sourceLanguage.onchange = () => {
@@ -174,12 +218,13 @@ export async function openInterpreter(node, dialog, request, api) {
         };
         const names = targets.value.split(/[,，、]/).map(item => item.trim()).filter(Boolean);
         for (const name of new Set(names)) if (supported.includes(name)) addRow(name);
+        update();
         status.textContent = names.some(name => !supported.includes(name)) ? '部分语言不支持，请在列表中重新选择' : '待启动';
         listDevices().catch(error => { status.textContent = problem(error); });
     } catch (error) { status.textContent = problem(error); return; }
 
     devices.addEventListener('devicechange', () => listDevices().catch(error => stop(problem(error))), { signal: lifetime.signal });
-    add.onclick = () => addRow(supported.find(name => !rowsList().some(row => language(row) === name)));
+    add.onclick = () => { addRow(nextLanguage()); saveTargets(); update(); };
     body.onchange = update;
     threshold.oninput = () => processor?.port.postMessage(Number(threshold.value) / 1000);
     refresh.onclick = async () => {
@@ -297,9 +342,7 @@ export async function openInterpreter(node, dialog, request, api) {
             processor = new AudioWorkletNode(capture, 'oneyes-speech', { numberOfOutputs: 0, processorOptions: { realtime } });
             processor.onprocessorerror = () => fail(new Error('麦克风处理异常，请重新开始同传'));
             threshold.oninput();
-            targets.value = list.map(language).join(',');
-            targets.callback?.(targets.value);
-            node.graph?.change();
+            saveTargets();
             status.textContent = '正在监听 · ' + channels.length + (realtime ? ' 路实时译音' : ' 路译音');
             const listen = realtime ? packet => channels.forEach(send => send(packet)) : speechQueue(post, signal, (text, notice) => {
                 status.textContent = notice || '正在监听 · ' + channels.length + ' 路译音';

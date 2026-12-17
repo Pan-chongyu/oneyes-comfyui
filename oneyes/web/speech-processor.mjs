@@ -3,6 +3,7 @@ class SpeechProcessor extends AudioWorkletProcessor {
     constructor(options) {
         super();
         this.live = options?.processorOptions?.realtime;
+        this.continuing = false;
         this.sent = 0;
         this.buffer = new Float32Array(6 * sampleRate);
         this.length = this.voiced = this.silent = this.meter = 0;
@@ -33,9 +34,12 @@ class SpeechProcessor extends AudioWorkletProcessor {
         }
         this.buffer.set(frame, this.length);
         this.length += frame.length;
+        // A forced cut can leave a final syllable shorter than the noise gate.
+        const speech = this.voiced >= sampleRate * 0.1 || (this.continuing && this.voiced > 0);
         if (this.live) {
-            const boundary = this.voiced && (this.silent >= sampleRate * 0.20 || this.length >= sampleRate * 1.6);
-            if (this.voiced >= sampleRate * 0.1) {
+            const paused = this.silent >= sampleRate * 0.20;
+            const boundary = this.voiced && (paused || this.length >= sampleRate * 1.6);
+            if (speech) {
                 // Send the pre-roll once. After onset, deliver 80 ms packets without waiting for a pause.
                 const chunk = Math.round(sampleRate * 0.08);
                 while (this.length - this.sent >= chunk || (boundary && this.length > this.sent)) {
@@ -49,14 +53,21 @@ class SpeechProcessor extends AudioWorkletProcessor {
                 }
                 if (boundary) this.port.postMessage('commit');
             }
-            if (boundary) this.sent = this.length = this.voiced = this.silent = 0;
+            if (paused) this.continuing = false;
+            if (boundary) {
+                this.continuing = speech && !paused;
+                this.sent = this.length = this.voiced = this.silent = 0;
+            }
             return true;
         }
-        if (this.length + frame.length > this.buffer.length || (this.voiced && this.silent >= sampleRate * 0.42)) {
-            if (this.voiced >= sampleRate * 0.1) {
-                const speech = this.buffer.slice(0, this.length);
-                this.port.postMessage(speech, [speech.buffer]);
+        const paused = this.silent >= sampleRate * 0.42;
+        if (paused) this.continuing = false;
+        if (this.length + frame.length > this.buffer.length || (this.voiced && paused)) {
+            if (speech) {
+                const samples = this.buffer.slice(0, this.length);
+                this.port.postMessage(samples, [samples.buffer]);
             }
+            this.continuing = speech && !paused;
             this.length = this.voiced = this.silent = 0;
         }
         return true;

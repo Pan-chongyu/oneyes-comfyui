@@ -31,6 +31,34 @@ test('live capture gates noise, preserves pre-roll, delivers before the first pa
     assert.equal(samples.filter(v => v === 8192).length, 416 * 128);
 });
 
+test('a short ending across the duration boundary is preserved without opening the gate for isolated noise', async () => {
+    let Processor;
+    const events = [];
+    vm.runInNewContext(await readFile('oneyes/web/speech-processor.mjs', 'utf8'), {
+        sampleRate: 16000, registerProcessor: (_, value) => { Processor = value; },
+        AudioWorkletProcessor: class { port = { postMessage: value => { if (typeof value !== 'number') events.push(value); } }; },
+    });
+    for (const realtime of [true, false]) {
+        for (const extra of [0, 1, 8, 12, 13]) {
+            events.length = 0;
+            const processor = new Processor({ processorOptions: { realtime } });
+            const feed = (count, value) => {
+                for (let i = 0; i < count; i++) processor.process([[new Float32Array(128).fill(value)]]);
+            };
+            const frames = (realtime ? 200 : 750) + extra;
+            feed(frames, 0.25);
+            feed(90, 0);
+            feed(4, 0.5);
+            feed(90, 0);
+            const audio = events.filter(event => event !== 'commit');
+            const samples = audio.flatMap(event => [...(realtime ? new Int16Array(event) : event)]);
+            assert.equal(samples.filter(x => x !== 0).length, frames * 128);
+            assert.equal(realtime ? events.length - audio.length : audio.length, extra ? 2 : 1);
+            if (realtime) assert.ok(audio.every(packet => packet.byteLength <= 6400));
+        }
+    }
+});
+
 test('two live destinations play PCM on arrival without waiting for turn completion or the other output', async t => {
     const open = [], played = [], captions = [], errors = [];
     const previous = Object.getOwnPropertyDescriptors(globalThis);

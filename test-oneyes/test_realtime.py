@@ -126,6 +126,30 @@ class RealtimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await socket.receive_json(timeout=3))["type"], "error")
             await socket.close()
 
+    async def test_late_check_cannot_replace_a_restarted_session(self):
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def lookup(profile):
+            if not started.is_set():
+                started.set()
+                await resume.wait()
+            return {"models": ["grok-voice-3.0", "grok-stt", "grok-tts", "deepseek-chat"], "origin": self.origin}
+
+        self.client.models.side_effect = lookup
+        for earlier in (self.params, {"mode": "sentence", "model": "deepseek-chat"}):
+            started.clear()
+            resume.clear()
+            old = asyncio.create_task(self.server.post("/oneyes/interpreter/check", json=earlier))
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                session = (await self.check())["session"]
+            finally:
+                resume.set()
+            self.assertEqual((await old).status, 409)
+            ws = await self.connect(session)
+            self.assertEqual(await ws.receive_json(timeout=3), {"type": "ready"})
+            await ws.close()
+
     async def test_one_source_for_two_outputs_and_switch_back_to_automatic(self):
         for source in ("中文", "自动识别"):
             self.params["source_language"] = source
