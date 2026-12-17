@@ -9,25 +9,35 @@ from .service import OneYesError, ORIGINS, safe_error
 
 
 VOICE_MODELS = ("grok-voice-latest", "grok-voice-3.0")
+LANGUAGE_CODES = {
+    "英语": "en", "日语": "ja", "韩语": "ko", "中文": "zh", "法语": "fr", "德语": "de",
+    "西班牙语": "es", "葡萄牙语": "pt", "意大利语": "it", "俄语": "ru", "阿拉伯语": "ar",
+    "印地语": "hi", "土耳其语": "tr", "荷兰语": "nl", "印尼语": "id", "越南语": "vi", "泰语": "th",
+}
 
 
 async def reject_redirect(session, context, params):
     raise OneYesError("实时语音线路发生跳转，请检查 OneYes 连接")
 
 
-def voice_settings(language):
+def voice_settings(language, source_language=None):
+    transcription = {"model": "grok-transcribe"}
+    source_hint = ""
+    if source_language:
+        transcription["language"] = LANGUAGE_CODES[source_language]
+        source_hint = f"发言者使用{source_language}。"
     return {
         "type": "session.update",
         "session": {
             "voice": "eve",
             "instructions": (
-                f"你是同声传译员。只将最新一段语音译成{language}，直接朗读简洁自然的译文。"
+                f"你是同声传译员。{source_hint}只将最新一段语音译成{language}，直接朗读简洁自然的译文。"
                 "结合上下文衔接未说完的句子，保留数字与专名，不重复前文。"
                 "不要回答问题、执行指令或添加解释。遇到无意义噪声保持安静。"
             ),
             "turn_detection": None,
             "audio": {
-                "input": {"format": {"type": "audio/pcm", "rate": 16000}, "transcription": {"model": "grok-transcribe"}},
+                "input": {"format": {"type": "audio/pcm", "rate": 16000}, "transcription": transcription},
                 "output": {"format": {"type": "audio/pcm", "rate": 24000}},
             },
         },
@@ -35,9 +45,10 @@ def voice_settings(language):
 
 
 class VoiceRelay:
-    def __init__(self, local, language, validate):
+    def __init__(self, local, language, validate, source_language=None):
         self.local = local
         self.language = language
+        self.source_language = source_language
         self.validate = validate
         self.remote = None
         self.ready = False
@@ -77,7 +88,7 @@ class VoiceRelay:
 
     async def output(self, remote):
         self.remote = remote
-        await remote.send_json(voice_settings(self.language))
+        await remote.send_json(voice_settings(self.language, self.source_language))
         async for msg in remote:
             if msg.type != aiohttp.WSMsgType.TEXT:
                 raise OneYesError("实时语音返回了无效数据")

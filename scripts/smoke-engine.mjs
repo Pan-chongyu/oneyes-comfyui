@@ -115,6 +115,8 @@ try {
     await execute({ 1: { class_type: 'OneYesDecision', inputs: { model: 'jev-latest', state: '方案', instructions: '可交付吗', mode: '是非判断', criteria: '' } }, 2: { class_type: 'PreviewAny', inputs: { source: ['1', 0] } } });
     const [model, languages] = interpreter.nodes[0].widgets_values;
     await execute({ 1: { class_type: 'OneYesInterpreter', inputs: { model, languages } } });
+    const chosen = await execute({ 1: { class_type: 'OneYesInterpreter', inputs: { model, languages, source_language: '中文' } } });
+    assert.equal(chosen.outputs['1'].interpreter[0].source_language, '中文');
     const unavailable = await execute({ 1: { class_type: 'ElevenLabsVoiceSelector', inputs: { voice: 'Roger (male, american)' } }, 2: { class_type: 'ElevenLabsTextToSpeech', inputs: { voice: ['1', 0], text: 'test', stability: .5, apply_text_normalization: 'auto', model: 'eleven_multilingual_v2', 'model.speed': 1, 'model.similarity_boost': .75, 'model.use_speaker_boost': false, 'model.style': 0, language_code: '', seed: 1, output_format: 'mp3_44100_192' } }, 3: { class_type: 'PreviewAny', inputs: { source: ['2', 0] } } }, 'error');
     assert.match(JSON.stringify(unavailable.status.messages), /OneYes 当前尚未接入 ElevenLabs/);
     const native = await fetch(origin + '/oneyes-test/native');

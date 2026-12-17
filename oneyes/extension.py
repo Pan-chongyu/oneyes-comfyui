@@ -8,6 +8,7 @@ import comfy.model_management
 from comfy_api.latest import ComfyExtension, io
 
 from .routes import client
+from .interpreter import AUTO_LANGUAGE, LANGUAGES
 from .jev import MODES, decide
 from .native import NATIVE_NODES
 from .elevenlabs import ELEVENLABS_NODES
@@ -108,12 +109,14 @@ class OneYesInterpreter(io.ComfyNode):
             inputs=[
                 io.String.Input("model", display_name="分句翻译模型", default="gpt-5.6-sol"),
                 io.String.Input("languages", display_name="目标语言", default="英语,日语", tooltip="以逗号分隔，可在同传控制台选择"),
+                io.Combo.Input("source_language", display_name="输入语言", options=[AUTO_LANGUAGE, *LANGUAGES],
+                               default=AUTO_LANGUAGE, optional=True, tooltip="选择麦克风里说的语言。多人使用不同语言时可选自动识别。"),
             ], outputs=[],
         )
 
     @classmethod
-    async def execute(cls, model, languages):
-        return io.NodeOutput(ui={"interpreter": [{"model": model, "languages": languages}]})
+    async def execute(cls, model, languages, source_language=AUTO_LANGUAGE):
+        return io.NodeOutput(ui={"interpreter": [{"model": model, "languages": languages, "source_language": source_language}]})
 
 
 class OneYesExtension(ComfyExtension):

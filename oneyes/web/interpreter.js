@@ -8,6 +8,7 @@ export async function openInterpreter(node, dialog, request, api) {
     panel.classList.add('oy-live');
     const model = node.widgets.find(w => w.name === 'model').value;
     const targets = node.widgets.find(w => w.name === 'languages');
+    const sourceWidget = node.widgets.find(w => w.name === 'source_language');
     const body = document.createElement('div');
     panel.append(body);
     body.innerHTML = `<style>
@@ -25,11 +26,16 @@ export async function openInterpreter(node, dialog, request, api) {
         .oy-live .notice{color:var(--error-text,#ef995c)}
         .oy-live footer{border-top:1px solid #8883;margin-top:14px;padding-top:6px}
         .oy-live input[type=range]{width:110px;margin:0;padding:0}
+        .oy-live .language-settings{flex-wrap:wrap}
+        .oy-live .language-settings label{display:flex;align-items:center;gap:8px;white-space:nowrap}
+        .oy-live .language-settings small{margin-left:auto}
         @media(max-width:530px){.oy-live section{flex-wrap:wrap}.oy-live article select:last-of-type{flex-basis:100%;order:3}}
     </style>
-    <section><select aria-label="同传模式" data-mode>
+    <section class="language-settings"><select aria-label="同传模式" data-mode>
         <option value="realtime">实时同传</option><option value="sentence">分句翻译</option>
-    </select><small data-model></small></section>
+    </select>
+    <label>输入语言<select data-source-language aria-label="输入语言"><option>自动识别</option></select></label>
+    <small data-model></small></section>
     <section><select aria-label="麦克风" data-input><option value="">系统默认麦克风</option></select>
     <button data-refresh>授权并刷新设备</button></section>
     <section>输入电平 <meter min="0" max="1" value="0"></meter> 拾音门限
@@ -47,6 +53,7 @@ export async function openInterpreter(node, dialog, request, api) {
     const meter = find('meter'), threshold = find('input'), devices = navigator.mediaDevices;
     const desktop = window.oneYesDesktop, settings = find('[data-settings]');
     const mode = find('[data-mode]');
+    const sourceLanguage = find('[data-source-language]');
     settings.onclick = () => { panel.close(); desktop.openSettings('account'); };
     const rowsList = () => [...rows.children];
     const output = row => row.querySelector('[data-output]');
@@ -66,7 +73,7 @@ export async function openInterpreter(node, dialog, request, api) {
         const list = rowsList();
         const live = mode.value === 'realtime';
         const needed = live ? 'Grok 音频 Key' : '文字和 Grok 音频 Key';
-        find('[data-model]').textContent = '自动识别语种 · ' + (live ? 'Grok Voice' : model);
+        find('[data-model]').textContent = live ? 'Grok Voice' : model;
         find('[data-key-info]').textContent = desktop ? '开始时自动匹配' + needed + '，缺少时在已登录账号中创建。' : '请在 OneYes 设置中配置' + needed + '。';
         find('[data-billing]').textContent = live
             ? '开始后向 OneYes 实时发送语音，' + list.length + ' 路按语言分别计费。建议佩戴耳机，用完请停止。'
@@ -157,6 +164,14 @@ export async function openInterpreter(node, dialog, request, api) {
         if (!devices?.getUserMedia || !AudioContext.prototype.setSinkId) throw new Error('请使用最新版 OneYes ComfyUI 桌面版选择独立声卡');
         supported = await request('interpreter');
         if (!panel.open) return;
+        for (const language of supported) sourceLanguage.add(new Option(language, language));
+        if (supported.includes(sourceWidget?.value)) sourceLanguage.value = sourceWidget.value;
+        sourceLanguage.onchange = () => {
+            if (!sourceWidget || active || sourceWidget.value === sourceLanguage.value) return;
+            sourceWidget.value = sourceLanguage.value;
+            sourceWidget.callback?.(sourceWidget.value);
+            node.graph?.change();
+        };
         const names = targets.value.split(/[,，、]/).map(item => item.trim()).filter(Boolean);
         for (const name of new Set(names)) if (supported.includes(name)) addRow(name);
         status.textContent = names.some(name => !supported.includes(name)) ? '部分语言不支持，请在列表中重新选择' : '待启动';
@@ -226,7 +241,7 @@ export async function openInterpreter(node, dialog, request, api) {
                 });
                 signal.addEventListener('abort', unsubscribe, { once: true });
             }
-            const options = { mode: mode.value, languages: list.map(language) };
+            const options = { mode: mode.value, languages: list.map(language), source_language: sourceLanguage.value };
             let check = await post('check', { ...options, prepare: Boolean(desktop) });
             if (check.missing?.length && desktop) {
                 if (!account?.connected) throw new Error('请先登录 OneYes，或复用客户端登录');

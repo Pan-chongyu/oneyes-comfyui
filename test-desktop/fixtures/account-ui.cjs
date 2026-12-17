@@ -29,6 +29,7 @@ from oneyes.realtime import VoiceRelay
 import asyncio
 async def local_voice(self, origin, model, key):
     assert key == "sk-speech-test-secret" and model == "grok-voice-3.0"
+    assert self.source_language == "中文"
     class FakeVoice:
         async def send_json(_, data):
             if data["type"] == "response.create":
@@ -470,6 +471,19 @@ app.on('browser-window-created', (_event, window) => {
             await waitFor(window, `!!document.querySelector('.oy-live [data-start]')?.onclick`);
             assert.equal(audioWrites, 0, 'Opening the template must not create keys');
             assert.equal(await js(`document.querySelector('.oy-live [data-mode]').value`), 'realtime');
+            assert.equal(await js(`document.querySelector('.oy-live [data-source-language]').value`), '自动识别');
+            await js(`(()=>{
+                const select=document.querySelector('.oy-live [data-source-language]');
+                select.value='中文';
+                select.dispatchEvent(new Event('change',{bubbles:true}));
+                document.querySelector('.oy-live').close();
+            })()`);
+            await waitFor(window, `!document.querySelector('.oy-live')`);
+            assert.equal(await js(`window.testInterpreter.widgets.find(w=>w.name==='source_language').value`), '中文');
+            await js(`window.testInterpreter.widgets.find(w=>w.name==='打开同传控制台').callback()`);
+            await waitFor(window, `!!document.querySelector('.oy-live [data-start]')?.onclick`);
+            assert.equal(await js(`document.querySelector('.oy-live [data-source-language]').value`), '中文');
+            assert.equal(audioWrites, 0);
             await js(`(()=>{
                 const context = new AudioContext();
                 const silence = context.createMediaStreamDestination();
@@ -487,12 +501,14 @@ app.on('browser-window-created', (_event, window) => {
             await js(`document.querySelector('.oy-live [data-start]').click()`);
             await waitFor(window, `document.querySelector('.oy-live [role=status]').textContent.includes('正在监听') || !document.querySelector('.oy-live [data-start]').classList.contains('running')`);
             assert.match(await js(`document.querySelector('.oy-live [role=status]').textContent`), /2 路实时译音/);
+            assert.equal(await js(`document.querySelector('.oy-live [data-source-language]').disabled`), true);
             await js(`window.testTone.start()`);
             await waitFor(window, `[...document.querySelectorAll('.oy-live article output')].every(el => el.textContent.endsWith('译音'))`);
             assert.equal(await js(`document.querySelector('.oy-live [data-source]').textContent`), 'Hello');
             assert.equal(await js(`window.testTracks[0].readyState`), 'live');
             await js(`window.testTone.stop();document.querySelector('.oy-live [data-start]').click()`);
             assert.equal(await js(`window.testTracks[0].readyState`), 'ended');
+            assert.equal(await js(`document.querySelector('.oy-live [data-source-language]').disabled`), false);
             await js(`document.querySelector('.oy-live [data-mode]').value='sentence'; document.querySelector('.oy-live [data-mode]').dispatchEvent(new Event('change',{bubbles:true}))`);
             for (let attempt=0; attempt<2; attempt++) {
                 await js(`document.querySelector('.oy-live [data-start]').click()`);

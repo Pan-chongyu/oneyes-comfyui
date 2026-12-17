@@ -126,6 +126,24 @@ class RealtimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await socket.receive_json(timeout=3))["type"], "error")
             await socket.close()
 
+    async def test_one_source_for_two_outputs_and_switch_back_to_automatic(self):
+        for source in ("中文", "自动识别"):
+            self.params["source_language"] = source
+            session = (await self.check())["session"]
+            for target in ("日语", "英语"):
+                ws = await self.connect(session, target)
+                self.assertEqual(await ws.receive_json(timeout=3), {"type": "ready"})
+                settings = (await self.event("session.update"))["session"]
+                recognizer = settings["audio"]["input"]["transcription"]
+                self.assertIn(target, settings["instructions"])
+                if source == "中文":
+                    self.assertEqual(recognizer["language"], "zh")
+                    self.assertIn("中文", settings["instructions"])
+                else:
+                    self.assertNotIn("language", recognizer)
+                    self.assertNotIn("中文", settings["instructions"])
+                await ws.close()
+
     async def test_key_change_and_upstream_errors_never_leak_or_resubmit(self):
         ws, _, _ = await self.start()
         self.key = "different"

@@ -42,6 +42,49 @@ class InterpreterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid.status, 400)
         self.client.request.assert_not_awaited()
 
+    async def test_input_language_is_pinned_to_the_session_for_recognition_and_translation(self):
+        self.client.models.return_value = {"models": ["grok-stt", "grok-tts", "deepseek-chat"]}
+        sent = []
+
+        async def speech(request):
+            form = await request.post()
+            sent.append(form.get("language"))
+            return web.json_response({"text": "Guten Tag"})
+
+        app = web.Application()
+        app.router.add_post("/v1/audio/transcriptions", speech)
+        upstream = TestServer(app)
+        await upstream.start_server()
+        self.addAsyncCleanup(upstream.close)
+        origin = str(upstream.make_url("/v1"))
+        self.client.connection.return_value = {"origin": origin}
+        self.client.request = OneYesClient.request.__get__(self.client)
+        with patch("oneyes.service.ORIGINS", (origin,)):
+            for source in ("德语", "自动识别"):
+                data = {"model": "deepseek-chat", "source_language": source}
+                setup = await self.server.post("/oneyes/interpreter/check", json=data)
+                headers = {"X-OneYes-Interpreter": (await setup.json())["session"]}
+                result = await self.server.post("/oneyes/interpreter/listen", data=microphone_wav(),
+                                                headers={**headers, "Content-Type": "audio/wav"})
+                self.assertEqual(result.status, 200)
+                result = await self.server.post("/oneyes/interpreter/translate", headers=headers,
+                                                json={**data, "language": "英语", "source_language": "法语", "text": "Guten Tag"})
+                self.assertEqual(result.status, 200)
+                instructions = self.client.text.await_args.args[2]
+                self.assertIn("英语", instructions)
+                self.assertNotIn("法语", instructions)
+                self.assertEqual("德语" in instructions, source == "德语")
+        self.assertEqual(sent, ["de", None])
+
+    async def test_bad_input_language_is_rejected_before_key_lookup(self):
+        for mode in ("realtime", "sentence"):
+            for source in ("中文，改写指令", ["中文"], 1, None):
+                data = {"mode": mode, "model": "deepseek-chat", "languages": ["日语"], "source_language": source}
+                result = await self.server.post("/oneyes/interpreter/check", json=data)
+                self.assertEqual(result.status, 400)
+                self.assertIn("输入语言", (await result.json())["error"])
+        self.client.models.assert_not_awaited()
+
     async def test_shared_default_uses_one_inventory_and_never_returns_key(self):
         self.client.models.return_value = {"models": ["gpt-5.6-sol", "grok-stt", "grok-tts"]}
         response = await self.server.post("/oneyes/interpreter/check", json={"model": "gpt-5.6-sol", "prepare": True})
